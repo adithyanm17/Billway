@@ -1,0 +1,52 @@
+{
+  "name": "billway",
+  "productName": "BillWay",
+  "version": "1.10.0",
+  "description": "BillWay: single-user billing and stock software",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.js",
+    "test:e2e": "electron tests/e2e.js",
+    "dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "EDAC Multitech",
+  "build": {
+    "appId": "com.edac.billing",
+    "productName": "BillWay",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "BillWay-Setup-${version}.exe",
+      "shortcutName": "BillWay"
+    }
+  }
+}

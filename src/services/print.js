@@ -1,0 +1,286 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { money, fail } = require('./util');
+const { barcodeSvg } = require('./barcode');
+const { attachmentHtml } = require('./attachments');
+
+// Used on printouts until a company logo is uploaded.
+const APP_LOGO = `data:image/png;base64,${fs.readFileSync(path.join(__dirname, '..', 'renderer', 'logo.png')).toString('base64')}`;
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+const lines = (v) => esc(v).replace(/\r?\n/g, '<br>');
+const inr = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const day = (iso) => (iso ? iso.split('-').reverse().join('-') : '');
+
+const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve',
+  'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+const two = (n) => (n < 20 ? ONES[n] : `${TENS[Math.floor(n / 10)]} ${ONES[n % 10]}`.trim());
+
+// Indian system: crore, lakh, thousand.
+function words(n) {
+  if (n === 0) return 'Zero';
+  const parts = [];
+  if (n >= 1e7) { parts.push(`${words(Math.floor(n / 1e7))} Crore`); n %= 1e7; }
+  if (n >= 1e5) { parts.push(`${two(Math.floor(n / 1e5))} Lakh`); n %= 1e5; }
+  if (n >= 1e3) { parts.push(`${two(Math.floor(n / 1e3))} Thousand`); n %= 1e3; }
+  if (n >= 100) { parts.push(`${ONES[Math.floor(n / 100)]} Hundred`); n %= 100; }
+  if (n) parts.push(two(n));
+  return parts.join(' ');
+}
+
+function amountInWords(amount) {
+  const paise = Math.round(money(amount) * 100);
+  const rupees = Math.floor(paise / 100);
+  const rest = paise % 100;
+  return `Rupees ${words(rupees)}${rest ? ` and ${two(rest)} Paise` : ''} Only`;
+}
+
+const TITLES = {
+  QUOTE: 'QUOTATION', ORDER: 'SALES ORDER', PO: 'PURCHASE ORDER', GR: 'GOODS RECEIPT NOTE',
+  INVOICE: 'TAX INVOICE', CN: 'CREDIT NOTE', DN: 'DEBIT NOTE', SDN: 'DEBIT NOTE',
+  DC: 'DELIVERY CHALLAN', SDC: 'DELIVERY CHALLAN', PI: 'PROFORMA INVOICE', CGR: 'GOODS RECEIPT NOTE',
+};
+const PARTY_LABEL = { PO: 'Supplier', GR: 'Received From', CGR: 'Received From', SDN: 'Supplier', DC: 'Deliver To', SDC: 'Deliver To' };
+const REF_LABEL = {
+  QUOTE: 'Enquiry Ref', ORDER: 'Customer PO No', INVOICE: "Buyer's PO No", PO: "Supplier's Quote Ref",
+  GR: 'Supplier Invoice No', CGR: "Customer's Ref No", DC: "Buyer's PO No", SDC: 'Reference', CN: 'Reference', DN: 'Reference', SDN: "Supplier's Ref",
+};
+const SOURCE_LABEL = {
+  ORDER: 'Quotation No', INVOICE: 'Order No', DC: 'Order No', GR: 'PO No', CN: 'Against Invoice', DN: 'Against Invoice', SDN: 'Against GR',
+};
+
+const CSS = `
+@page { size: A4; margin: 12mm; }
+* { box-sizing: border-box; }
+body { font: 11px/1.45 "Segoe UI", Arial, sans-serif; color: #111; margin: 0; background: #fff; }
+header { display: flex; gap: 14px; align-items: flex-start; border-bottom: 2px solid #111; padding-bottom: 8px; }
+header img { max-height: 70px; max-width: 150px; }
+header h1 { margin: 0 0 2px; font-size: 19px; }
+header .code { margin-left: auto; text-align: center; font-weight: 600; letter-spacing: 1px; }
+header .code svg { display: block; }
+h2 { text-align: center; font-size: 14px; letter-spacing: 2px; margin: 10px 0; }
+.boxes { display: flex; border: 1px solid #555; }
+.boxes > div { flex: 1; padding: 7px 9px; }
+.boxes > div + div { border-left: 1px solid #555; }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+th, td { border: 1px solid #555; padding: 4px 6px; vertical-align: top; }
+th { background: #eee; text-align: left; font-weight: 600; }
+tr { page-break-inside: avoid; }
+.n { text-align: right; white-space: nowrap; }
+.meta td { border: 0; padding: 0 0 1px; }
+.meta td:first-child { color: #555; width: 45%; }
+.totals { width: 45%; margin-left: auto; }
+.words { margin-top: 8px; font-weight: 600; }
+.block { margin-top: 10px; page-break-inside: avoid; }
+.sign { display: flex; justify-content: flex-end; margin-top: 18px; page-break-inside: avoid; }
+.sign > div { text-align: center; min-width: 230px; }
+.marks { height: 84px; display: flex; justify-content: center; align-items: center; gap: 10px; }
+.marks img { max-height: 82px; max-width: 110px; }
+.watermark { position: fixed; top: 40%; left: 12%; font-size: 90px; color: rgba(200,0,0,.18); transform: rotate(-25deg); }
+`;
+
+const page = (title, body) => `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<title>${esc(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+
+// number: printed as a barcode at the top right, on documents.
+function companyHeader({ company, images }, number) {
+  const address = [company.address, [company.city, company.state, company.pincode].filter(Boolean).join(', ')]
+    .filter(Boolean).join('\n');
+  const contact = [company.phone && `Phone: ${company.phone}`, company.email && `Email: ${company.email}`, company.website]
+    .filter(Boolean).join('  |  ');
+  const tax = [company.gstin && `GSTIN: ${company.gstin}`, company.pan && `PAN: ${company.pan}`].filter(Boolean).join('  |  ');
+  return `<header><img src="${images.logo || APP_LOGO}" alt="logo"><div>
+    <h1>${esc(company.name || 'Set company details in Settings')}</h1>
+    <div>${lines(address)}</div><div>${esc(contact)}</div><div><b>${esc(tax)}</b></div></div>
+    ${number ? `<div class="code">${barcodeSvg(number)}${esc(number)}</div>` : ''}</header>`;
+}
+
+const metaTable = (rows) => `<table class="meta">${rows.filter(([, v]) => v !== null && v !== undefined && v !== '')
+  .map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${esc(v)}</b></td></tr>`).join('')}</table>`;
+
+// A document can be marked with or without them; otherwise the choice in Settings applies.
+function signBlock({ company, images, options }, doc) {
+  const seal = doc?.mark_seal ?? options.print_seal;
+  const signature = doc?.mark_signature ?? options.print_signature;
+  return `<div class="sign"><div><div>For <b>${esc(company.name)}</b></div><div class="marks">
+    ${seal && images.seal ? `<img src="${images.seal}" alt="seal">` : ''}
+    ${signature && images.signature ? `<img src="${images.signature}" alt="signature">` : ''}
+    </div><div>${esc(company.signatory_name)}<br>Authorised Signatory</div></div></div>`;
+}
+
+function documentHtml(ctx, doc) {
+  const { company } = ctx;
+  const meta = [
+    [`${{ GR: 'GR', PO: 'PO', CGR: 'GR', DC: 'Challan', SDC: 'Challan', INVOICE: 'Invoice', PI: 'Proforma', QUOTE: 'Quote', ORDER: 'Order' }[doc.doc_type] || 'Note'} No`,
+      doc.revision ? `${doc.doc_no} (Rev ${doc.revision})` : doc.doc_no],
+    ['Date', day(doc.doc_date)],
+    [{ DC: 'Delivery Challan No', ORDER: 'Order No' }[doc.source_type] || SOURCE_LABEL[doc.doc_type] || 'Quotation No', doc.source_no],
+    [REF_LABEL[doc.doc_type], doc.ref_no], ['Ref Date', day(doc.ref_date)],
+    [doc.doc_type === 'QUOTE' ? 'Valid Until' : doc.returnable ? 'Expected Return' : 'Due Date', day(doc.due_date)],
+    ['Payment Terms', doc.payment_terms_days === null ? '' : `${doc.payment_terms_days} days`],
+    ['Delivery Terms', doc.delivery_terms], ['Dispatched Through', doc.dispatch_through],
+    ['Destination', doc.destination], ['E-way Bill No', doc.eway_bill_no],
+  ].filter(([k]) => k);
+  const party = `<div><div>${esc(PARTY_LABEL[doc.doc_type] || 'Bill To')}</div><b>${esc(doc.party_name)}</b>
+    <div>${lines(doc.party_address)}</div>
+    ${doc.party_state ? `<div>State: ${esc(doc.party_state)} ${doc.party_state_code ? `(${esc(doc.party_state_code)})` : ''}</div>` : ''}
+    ${doc.party_gstin ? `<div>GSTIN: ${esc(doc.party_gstin)}</div>` : ''}
+    ${doc.party_contact ? `<div>Kind Attn: ${esc(doc.party_contact)}</div>` : ''}
+    ${doc.ship_address ? `<div style="margin-top:5px">Ship To:<br>${lines(doc.ship_address)}</div>` : ''}</div>`;
+
+  const hasDiscount = doc.lines.some((l) => l.discount_pct);
+  const items = doc.lines.map((l, i) => `<tr><td class="n">${i + 1}</td>
+    <td>${l.part_no ? `<b>${esc(l.part_no)}</b><br>` : ''}${lines(l.description)}${l.po_no ? `<br>PO: ${esc(l.po_no)}` : ''}${l.remarks ? `<br><i>${lines(l.remarks)}</i>` : ''}</td>
+    <td>${esc(l.hsn)}</td><td class="n">${l.qty}</td><td>${esc(l.uom)}</td><td class="n">${inr(l.rate)}</td>
+    ${hasDiscount ? `<td class="n">${l.discount_pct || ''}</td>` : ''}
+    <td class="n">${l.tax_percent}%</td><td class="n">${inr(l.taxable)}</td></tr>`).join('');
+
+  const cgst = money(doc.tax_total / 2);
+  const totals = [['Taxable Value', doc.subtotal],
+    ...(doc.inter_state ? [['IGST', doc.tax_total]] : [['CGST', cgst], ['SGST', money(doc.tax_total - cgst)]]),
+    ...(doc.round_off ? [['Round Off', doc.round_off]] : [])];
+
+  const byHsn = new Map();
+  doc.lines.forEach((l) => {
+    const key = `${l.hsn || '-'}|${l.tax_percent}`;
+    const g = byHsn.get(key) || { hsn: l.hsn || '-', rate: l.tax_percent, taxable: 0, tax: 0 };
+    g.taxable += l.taxable; g.tax += l.tax_amount; byHsn.set(key, g);
+  });
+  const hsn = ['INVOICE', 'PI', 'CN', 'DN'].includes(doc.doc_type) ? `<table class="block">
+    <tr><th>HSN/SAC</th><th class="n">Tax Rate</th><th class="n">Taxable Value</th><th class="n">Tax Amount</th></tr>
+    ${[...byHsn.values()].map((g) => `<tr><td>${esc(g.hsn)}</td><td class="n">${g.rate}%</td>
+      <td class="n">${inr(g.taxable)}</td><td class="n">${inr(g.tax)}</td></tr>`).join('')}</table>` : '';
+
+  const bank = ['INVOICE', 'PI', 'QUOTE', 'DN'].includes(doc.doc_type) && company.bank_account
+    ? `<div class="block"><b>Bank Details</b><br>${[['Account Name', company.bank_holder], ['Bank', company.bank_name],
+      ['Branch', company.bank_branch], ['A/c No', company.bank_account], ['IFSC', company.bank_ifsc]]
+      .filter(([, v]) => v).map(([k, v]) => `${k}: ${esc(v)}`).join('<br>')}</div>` : '';
+
+  const heading = doc.returnable ? 'RETURNABLE DELIVERY CHALLAN' : TITLES[doc.doc_type];
+  return page(`${heading} ${doc.doc_no}`, `
+    ${doc.status !== 'active' ? `<div class="watermark">${esc(doc.status.toUpperCase())}</div>` : ''}
+    ${companyHeader(ctx, doc.doc_no)}<h2>${heading}</h2>
+    ${doc.subject ? `<div style="margin-bottom:6px"><b>Subject:</b> ${esc(doc.subject)}</div>` : ''}
+    <div class="boxes">${party}<div>${metaTable(meta)}</div></div>
+    <table><thead><tr><th class="n">#</th><th>Description</th><th>HSN</th><th class="n">Qty</th><th>UoM</th>
+      <th class="n">Rate</th>${hasDiscount ? '<th class="n">Disc %</th>' : ''}<th class="n">GST</th><th class="n">Amount</th></tr></thead>
+      <tbody>${items}</tbody></table>
+    <table class="totals">${totals.map(([k, v]) => `<tr><td>${k}</td><td class="n">${inr(v)}</td></tr>`).join('')}
+      <tr><th>Total (INR)</th><th class="n">${inr(doc.total)}</th></tr>
+      ${doc.advance ? `<tr><td>Less: advance adjusted</td><td class="n">${inr(doc.advance)}</td></tr>
+      <tr><th>Balance due</th><th class="n">${inr(doc.balance)}</th></tr>` : ''}</table>
+    <div class="words">${esc(amountInWords(doc.total))}</div>
+    ${hsn}
+    ${doc.notes ? `<div class="block"><b>Remarks</b><br>${lines(doc.notes)}</div>` : ''}
+    ${doc.terms ? `<div class="block"><b>Terms &amp; Conditions</b><br>${lines(doc.terms)}</div>` : ''}
+    ${bank}${signBlock(ctx, doc)}`);
+}
+
+function paymentHtml(ctx, pay, doc) {
+  const incoming = pay.direction === 'IN';
+  const title = incoming ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER';
+  const gross = money(pay.amount + pay.tds + pay.other_deduction);
+  return page(`${title} ${pay.pay_no}`, `
+    ${pay.status !== 'active' ? '<div class="watermark">CANCELLED</div>' : ''}
+    ${companyHeader(ctx, pay.pay_no)}<h2>${title}</h2>
+    <div class="boxes"><div>${incoming ? 'Received from' : 'Paid to'}<br><b>${esc(doc.party_name)}</b>
+      <div>${lines(doc.party_address)}</div></div>
+      <div>${metaTable([['No', pay.pay_no], ['Date', day(pay.pay_date)], ['Mode', pay.mode], ['Transaction ID', pay.txn_ref]])}</div></div>
+    <table><tr><th>Particulars</th><th class="n">Amount (INR)</th></tr>
+      <tr><td>Against ${esc(doc.doc_no)} dated ${day(doc.doc_date)}</td><td class="n">${inr(pay.amount)}</td></tr>
+      ${pay.tds ? `<tr><td>TDS</td><td class="n">${inr(pay.tds)}</td></tr>` : ''}
+      ${pay.other_deduction ? `<tr><td>Other deductions</td><td class="n">${inr(pay.other_deduction)}</td></tr>` : ''}
+      <tr><th>Total settled</th><th class="n">${inr(gross)}</th></tr></table>
+    <div class="words">${incoming ? 'Received' : 'Paid'}: ${esc(amountInWords(pay.amount))}</div>
+    ${pay.remarks ? `<div class="block"><b>Note</b><br>${lines(pay.remarks)}</div>` : ''}
+    ${signBlock(ctx)}`);
+}
+
+function advanceHtml(ctx, adv) {
+  const incoming = adv.direction === 'IN';
+  const title = incoming ? 'ADVANCE RECEIPT' : 'ADVANCE PAYMENT VOUCHER';
+  return page(`${title} ${adv.adv_no}`, `
+    ${adv.status !== 'active' ? '<div class="watermark">CANCELLED</div>' : ''}
+    ${companyHeader(ctx, adv.adv_no)}<h2>${title}</h2>
+    <div class="boxes"><div>${incoming ? 'Received from' : 'Paid to'}<br><b>${esc(adv.party_name)}</b></div>
+      <div>${metaTable([['No', adv.adv_no], ['Date', day(adv.adv_date)], ['Mode', adv.mode], ['Transaction ID', adv.txn_ref],
+    [incoming ? 'Sales Order' : 'PO No', adv.order_no]])}</div></div>
+    <table><tr><th>Particulars</th><th class="n">Amount (INR)</th></tr>
+      <tr><td>Advance</td><td class="n">${inr(adv.amount)}</td></tr>
+      ${adv.tds ? `<tr><td>TDS</td><td class="n">${inr(adv.tds)}</td></tr>` : ''}
+      <tr><th>Total advance</th><th class="n">${inr(adv.gross)}</th></tr></table>
+    <div class="words">${incoming ? 'Received' : 'Paid'}: ${esc(amountInWords(adv.amount))}</div>
+    ${adv.remarks ? `<div class="block"><b>Note</b><br>${lines(adv.remarks)}</div>` : ''}
+    ${signBlock(ctx)}`);
+}
+
+function statementHtml(ctx, s, from, to) {
+  const bal = (v) => `${inr(Math.abs(v))} ${v >= 0 ? 'Dr' : 'Cr'}`;
+  return page(`Statement ${s.ledger.name}`, `${companyHeader(ctx)}<h2>LEDGER STATEMENT</h2>
+    <div><b>${esc(s.ledger.name)}</b> ${from || to ? `&nbsp; ${day(from) || 'start'} to ${day(to) || 'today'}` : ''}</div>
+    <table><thead><tr><th>Date</th><th>Voucher</th><th>Type</th><th>Narration</th><th class="n">Debit</th>
+      <th class="n">Credit</th><th class="n">Balance</th></tr></thead><tbody>
+    <tr><td colspan="6">Opening balance</td><td class="n">${bal(s.opening)}</td></tr>
+    ${s.rows.map((r) => `<tr><td>${day(r.voucher_date)}</td><td>${esc(r.voucher_no)}</td><td>${esc(r.voucher_type)}</td>
+      <td>${esc(r.narration)}</td><td class="n">${r.dr ? inr(r.dr) : ''}</td><td class="n">${r.cr ? inr(r.cr) : ''}</td>
+      <td class="n">${bal(r.balance)}</td></tr>`).join('')}
+    <tr><th colspan="6">Closing balance</th><th class="n">${bal(s.closing)}</th></tr></tbody></table>`);
+}
+
+function reportHtml(ctx, r) {
+  const cell = (v, i, tag) => {
+    const num = r.columns[i].num;
+    return `<${tag} class="${num ? 'n' : ''}" style="white-space:pre-wrap">${num && !r.columns[i].qty && typeof v === 'number' ? inr(v) : esc(v)}</${tag}>`;
+  };
+  const wide = r.columns.length > 7 ? '<style>@page { size: A4 landscape; }</style>' : '';
+  return page(r.title, `${wide}${companyHeader(ctx)}<h2>${esc(r.title.toUpperCase())}</h2><div>${esc(r.period)}</div>
+    <table><thead><tr>${r.columns.map((c, i) => `<th class="${c.num ? 'n' : ''}">${esc(c.label)}</th>`).join('')}</tr></thead>
+    <tbody>${r.rows.map((row) => {
+    const cells = Array.isArray(row) ? row : row.cells;
+    return `<tr>${cells.map((v, i) => cell(v, i, row.bold ? 'th' : 'td')).join('')}</tr>`;
+  }).join('')}</tbody></table>
+    ${r.note ? `<div class="block">${esc(r.note)}</div>` : ''}`);
+}
+
+// Returns { html, name } for anything printable.
+function services(db) {
+  const settings = require('./settings')(db);
+  const documents = require('./documents')(db);
+  const ledger = require('./ledger')(db);
+  const reports = require('./reports')(db);
+  return {
+    'print.build': ({ kind, id, from, to, key, status }) => {
+      if (kind === 'attachment') {
+        const file = require('./attachments')(db)['attachments.file']({ id });
+        return { html: attachmentHtml(file), name: file.name.replace(/\.\w+$/, '') };
+      }
+      const ctx = settings['settings.get']();
+      if (kind === 'report') {
+        const report = reports['reports.run']({ key, from, to, status });
+        return { html: reportHtml(ctx, report), name: `${report.title} ${report.period}` };
+      }
+      if (kind === 'advance') {
+        const adv = require('./advances')(db)['advances.list']().find((a) => a.id === id) || fail('Advance not found');
+        return { html: advanceHtml(ctx, adv), name: adv.adv_no };
+      }
+      if (kind === 'payment') {
+        const pay = db.prepare('SELECT * FROM payments WHERE id=?').get(id) || fail('Payment not found');
+        return { html: paymentHtml(ctx, pay, documents['documents.get']({ id: pay.doc_id })), name: pay.pay_no };
+      }
+      if (kind === 'statement') {
+        const s = ledger['ledger.statement']({ id, from, to });
+        return { html: statementHtml(ctx, s, from, to), name: `Statement ${s.ledger.name}` };
+      }
+      const doc = documents['documents.get']({ id });
+      return { html: documentHtml(ctx, doc), name: doc.doc_no };
+    },
+  };
+}
+
+module.exports = services;
+Object.assign(module.exports, { amountInWords });

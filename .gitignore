@@ -1,0 +1,26 @@
+# Installed packages and build output
+node_modules/
+dist/
+
+# Business data: databases and backups never go to the repository
+*.db
+*.db-wal
+*.db-shm
+*.db.before-upgrade
+*backup*.zip
+
+# Client reference documents
+*.docx
+
+# Secrets, logs and local tool settings
+.env
+.env.*
+*.log
+.claude/
+
+# Windows and editor files
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
