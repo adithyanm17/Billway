@@ -8,9 +8,24 @@ Double-click `Start BillWay.bat`, or run `npm start`.
 
 ## Installer
 
-`dist\BillWay-Setup-1.10.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
+`dist\BillWay-Setup-1.11.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
 so Windows may show a warning: choose **More info → Run anyway**. Installing a newer version or uninstalling keeps your data.
 Rebuild after code changes with `npm run dist` (raise `version` in `package.json` first).
+
+## Updates and releases
+
+The installed app (1.11.0 or later) looks for a new release on GitHub when it starts, and from **Settings → Check for
+updates**. It downloads it, asks before installing and copies the database to `billing-before-update.db` first.
+
+To release a version:
+
+    npm version 1.11.1 --no-git-tag-version
+    git commit -am "Release 1.11.1"
+    git tag v1.11.1
+    git push origin main v1.11.1
+
+GitHub Actions tests, builds and creates a **draft** release. Open it under Releases, check it and choose
+**Publish release**: only then do installed apps see it.
 
 ## First-time setup
 

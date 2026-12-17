@@ -6,6 +6,7 @@ const path = require('node:path');
 const { createApi } = require('../services/api');
 const { UserError, today } = require('../services/util');
 const { windowsVerify } = require('./windows-verify');
+const { createUpdater } = require('./updater');
 const { workbook } = require('../services/xlsx');
 const { migrateData } = require('../services/migrate');
 const { exportBackup, extractBackup, replaceDatabase } = require('../services/backup');
@@ -17,6 +18,7 @@ app.setAppUserModelId('com.edac.billing');
 let api;
 const dbFile = () => path.join(app.getPath('userData'), 'billing.db');
 let win;
+let updates = createUpdater({}); // replaced by startUpdates in the installed app
 
 const safeName = (name) => name.replace(/[^\w.-]+/g, '-');
 
@@ -165,7 +167,29 @@ const native = {
   },
 
   'native.dataPath': () => dbFile(),
+  'native.version': () => app.getVersion(),
+  'native.checkUpdate': () => updates.check(),
 };
+
+// Only the installed app can replace itself; a copy run from the source folder is left alone.
+function startUpdates() {
+  if (!app.isPackaged) return;
+  updates = createUpdater({
+    updater: require('electron-updater').autoUpdater,
+    ask: async (version) => (await dialog.showMessageBox(win, {
+      type: 'info', title: 'Update ready', message: `BillWay ${version} is ready to install.`,
+      detail: 'Save your work first. BillWay copies the database, closes, installs and opens again.',
+      buttons: ['Restart and install', 'Later'], defaultId: 1, cancelId: 1,
+    })).response === 0,
+    backup: () => {
+      const copy = path.join(app.getPath('userData'), 'billing-before-update.db');
+      fs.rmSync(copy, { force: true });
+      api.db.prepare('VACUUM INTO ?').run(copy);
+    },
+    fail: (message) => dialog.showErrorBox('Update not installed', message),
+  });
+  updates.check();
+}
 
 function createWindow(show = true) {
   win = new BrowserWindow({
@@ -206,7 +230,7 @@ if (!process.env.EDAC_E2E) {
     app.whenReady().then(() => {
       Menu.setApplicationMenu(null);
       init();
-      return createWindow();
+      return createWindow().then(startUpdates);
     }).catch((e) => { dialog.showErrorBox('BillWay could not start', e.message); app.quit(); });
     app.on('window-all-closed', () => app.quit());
     app.on('quit', () => { cleanUpViews(); if (api) api.close(); });

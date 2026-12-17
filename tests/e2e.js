@@ -463,6 +463,9 @@ async function run() {
     assert.equal(api.call('stock.list')[0].on_hand, 21);
   });
 
+  await step('a copy run from source says it cannot update itself', () => page(`
+    await t.go('settings', 'Settings'); await t.click('Check for updates'); await t.toast('only in the installed app');`));
+
   await step('menu links cannot be dragged', async () => {
     assert.equal(await page("return [...document.querySelectorAll('nav a')].every((a) => !a.draggable);"), true);
   });
