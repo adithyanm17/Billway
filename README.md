@@ -8,7 +8,7 @@ Double-click `Start BillWay.bat`, or run `npm start`.
 
 ## Installer
 
-`dist\BillWay-Setup-1.11.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
+`dist\BillWay-Setup-1.12.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
 so Windows may show a warning: choose **More info → Run anyway**. Installing a newer version or uninstalling keeps your data.
 Rebuild after code changes with `npm run dist` (raise `version` in `package.json` first).
 
@@ -38,6 +38,10 @@ GitHub Actions tests, builds and creates a **draft** release. Open it under Rele
 - **Settings → Bank account details** prints on quotations, invoices and proforma invoices.
 - In **Print / PDF** of a quotation, purchase order, invoice, proforma or delivery challan, tick **Seal** and
   **Signature** as needed. The choice is kept with that document; otherwise the ticks in Settings apply.
+
+## Themes
+
+**Settings → Appearance**: Light, Dark, Glass, Modern (skeuomorphic) or Red, black and white. Printouts are not affected.
 
 ## Purchase orders, receipts and status
 

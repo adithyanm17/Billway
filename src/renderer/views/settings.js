@@ -3,13 +3,6 @@
 VIEWS.settings = async () => {
   const [s, series, dataPath, lock, version] = await Promise.all([api('settings.get'), api('numbering.list'), api('native.dataPath'),
     api('auth.status'), api('native.version')]);
-  const UPDATE_MESSAGES = {
-    current: () => 'You have the latest version.',
-    downloading: (v) => `Downloading version ${v}. You will be asked to install it when it is ready.`,
-    ready: (v) => `Version ${v} is ready to install.`,
-    offline: () => 'Could not check for updates. Check the internet connection and try again.',
-    unsupported: () => 'Updates work only in the installed app.',
-  };
 
   const companyFields = [
     ['name', 'Company Name *', 'wide'], ['gstin', 'GSTIN'], ['pan', 'PAN'], ['address', 'Address', 'full', 'textarea'],
@@ -88,11 +81,10 @@ VIEWS.settings = async () => {
     h('div', { class: 'card' }, h('h3', null, 'Terms & conditions (filled in on new documents)'), terms,
       save('terms', () => api('settings.saveTerms', values(terms)))),
     loginCard(lock),
+    h('div', { class: 'card' }, h('h3', null, 'Appearance'), h('div', { class: 'grid' }, themePicker()),
+      h('p', { class: 'muted' }, 'Changes at once, on this computer. Printouts and PDFs stay black on white.')),
     h('div', { class: 'card' }, h('h3', null, 'Updates'), h('p', { class: 'muted' }, `Installed version: ${version}`),
-      h('button', { onclick: async () => {
-        const found = await api('native.checkUpdate');
-        toast(UPDATE_MESSAGES[found.status](found.version));
-      } }, 'Check for updates')),
+      h('button', { onclick: checkForUpdates }, 'Check for updates')),
     h('div', { class: 'card' }, h('h3', null, 'Data'), h('p', { class: 'muted' }, `Database file: ${dataPath}`),
       h('p', { class: 'muted' }, 'A backup is a zip file with everything: documents, settings, seal, signature and part images.'),
       h('button', { onclick: async () => { const file = await api('native.backup'); if (file) toast(`Backup saved to ${file}`); } }, 'Export backup (.zip)'), ' ',
@@ -101,3 +93,9 @@ VIEWS.settings = async () => {
         await restoreBackup();
       } }, 'Import backup')));
 };
+
+function themePicker() {
+  const picker = field({ name: 'theme', label: 'Theme', type: 'select', options: THEMES }, document.documentElement.dataset.theme);
+  picker.querySelector('select').addEventListener('change', (e) => applyTheme(e.target.value));
+  return picker;
+}

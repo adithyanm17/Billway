@@ -48,4 +48,7 @@ test('update check: up to date, offline, or not an installed copy', async () => 
   assert.equal((await setup({ available: false }).updates.check()).status, 'current');
   assert.equal((await setup({ offline: true }).updates.check()).status, 'offline');
   assert.equal((await createUpdater({}).check()).status, 'unsupported');
+  const unpublished = setup();
+  unpublished.updater.checkForUpdates = async () => { throw Object.assign(new Error('x'), { code: 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND' }); };
+  assert.equal((await unpublished.updates.check()).status, 'none');
 });

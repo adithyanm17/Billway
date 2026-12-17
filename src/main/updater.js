@@ -45,7 +45,10 @@ function createUpdater({ updater, ask, backup, fail }) {
         return { status: 'downloading', version: result.updateInfo.version };
       } catch (e) {
         console.error('update', e.message);
-        return { status: 'offline' };
+        // GitHub answered, but there is no release to read: nothing published yet, or it is still a draft.
+        const unpublished = /NO_PUBLISHED_VERSIONS|LATEST_VERSION_NOT_FOUND|CHANNEL_FILE_NOT_FOUND/.test(e.code || '')
+          || e.statusCode === 404 || e.statusCode === 406;
+        return { status: unpublished ? 'none' : 'offline' };
       }
     },
   };

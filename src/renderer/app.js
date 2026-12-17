@@ -38,7 +38,7 @@ navEl.append(brand, menuSearch, ...NAV.flatMap(([group, items]) => [
 function filterMenu() {
   const q = menuSearch.value.trim().toLowerCase();
   let at = 0;
-  const links = [...navEl.querySelectorAll('a:not([href="#lock"])')];
+  const links = [...navEl.querySelectorAll('a:not([href="#lock"], [href="#update"])')];
   const headings = [...navEl.querySelectorAll('h4')];
   NAV.forEach(([group, items], i) => {
     const shown = items.map(([, label]) => !q || `${group} ${label}`.toLowerCase().includes(q));
@@ -50,7 +50,7 @@ menuSearch.addEventListener('input', filterMenu);
 menuSearch.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { menuSearch.value = ''; filterMenu(); }
   if (e.key !== 'Enter') return;
-  const first = navEl.querySelector('a:not([hidden]):not([href="#lock"])');
+  const first = navEl.querySelector('a:not([hidden], [href="#lock"], [href="#update"])');
   if (!first) return;
   menuSearch.value = '';
   filterMenu();
@@ -84,6 +84,24 @@ const lockLink = h('a', {
   onclick: async (e) => { e.preventDefault(); await api('auth.lock'); navigate(); },
 }, icon('lock'), 'Lock');
 navEl.append(lockLink);
+
+const UPDATE_MESSAGES = {
+  current: () => 'You have the latest version.',
+  downloading: (v) => `Downloading version ${v}. You will be asked to install it when it is ready.`,
+  ready: (v) => `Version ${v} is ready to install.`,
+  none: () => 'No update has been published yet.',
+  offline: () => 'Could not check for updates. Check the internet connection and try again.',
+  unsupported: () => 'Updates work only in the installed app.',
+};
+async function checkForUpdates() {
+  const found = await api('native.checkUpdate');
+  toast(UPDATE_MESSAGES[found.status](found.version));
+}
+// The last entry of the menu.
+navEl.append(h('a', {
+  href: '#update', draggable: 'false',
+  onclick: (e) => { e.preventDefault(); checkForUpdates(); },
+}, icon('update'), 'Check for updates'));
 // Dropping a file or link on the window must not do anything either.
 ['dragstart', 'drop', 'dragover'].forEach((type) => window.addEventListener(type, (e) => {
   if (type !== 'dragstart' || !e.target.closest?.('input, textarea')) e.preventDefault();

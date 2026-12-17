@@ -290,7 +290,7 @@ async function run() {
     await page(`
       const box = document.querySelector('.menu-search');
       box.value = 'chall'; box.dispatchEvent(new Event('input'));
-      const shown = [...document.querySelectorAll('#nav a')].filter((a) => a.offsetParent).map((a) => a.textContent).filter((x) => x !== 'Lock');
+      const shown = [...document.querySelectorAll('#nav a')].filter((a) => a.offsetParent).map((a) => a.textContent).filter((x) => x !== 'Lock' && x !== 'Check for updates');
       if (shown.join() !== 'Delivery Challans') throw new Error('search shows ' + shown);`);
     await shot('11-menu-search');
     api.call('settings.saveImage', { key: 'logo', dataUrl: 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname, '..', 'build', 'icon.png')).toString('base64') });
@@ -465,6 +465,26 @@ async function run() {
 
   await step('a copy run from source says it cannot update itself', () => page(`
     await t.go('settings', 'Settings'); await t.click('Check for updates'); await t.toast('only in the installed app');`));
+
+  await step('update entry is last in the menu, and every theme can be chosen', async () => {
+    await page(`
+      if ([...document.querySelectorAll('#nav a')].pop().textContent !== 'Check for updates') throw new Error('update entry not last');
+      [...document.querySelectorAll('#nav a')].pop().click(); await t.toast('only in the installed app');`);
+    for (const theme of ['dark', 'glass', 'skeuo', 'redblack', 'light']) {
+      await page(`
+        await t.go('settings', 'Settings');
+        const pick = await t.wait(() => document.querySelector('select[name="theme"]'), 'theme picker');
+        pick.value = '${theme}'; pick.dispatchEvent(new Event('change'));
+        if (document.documentElement.dataset.theme !== '${theme}' || localStorage.getItem('theme') !== '${theme}') throw new Error('theme not applied');
+        await t.go('dashboard', 'Dashboard');`);
+      await shot(`theme-${theme}-dashboard`);
+      await page("await t.go('invoices', 'Invoices');");
+      await shot(`theme-${theme}-list`);
+      await page("await t.click('New Invoice'); await t.heading('New Invoice');");
+      await shot(`theme-${theme}-form`);
+      await page("await t.go('dashboard', 'Dashboard');");
+    }
+  });
 
   await step('menu links cannot be dragged', async () => {
     assert.equal(await page("return [...document.querySelectorAll('nav a')].every((a) => !a.draggable);"), true);

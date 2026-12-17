@@ -1,0 +1,59 @@
+/* Each theme redefines the colours in styles.css, then adds what colours alone cannot do. */
+
+/* Dark */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --text: #e4e8ef; --bg: #14171d; --surface: #1d222b; --border: #2e3542; --line: #2b313d; --input-bg: #161a22; --input-border: #3b4352;
+  --label: #a7b0c0; --muted: #8f99ab; --head: #232935; --hover: #2a3140; --disabled: #252a34; --soft: #2d3441; --button-bg: #252b36;
+  --accent: #4c86f5; --accent-dark: #3a72dd; --danger: #ff8a80; --danger-border: #6b3532;
+  --nav: #0f1217; --nav-text: #bcc5d4; --nav-hover: #1f2530; --nav-head: #6f7a8d;
+  --chart-mark: #4c8fe0; --chart-grid: #2e3542; --chart-axis: #556072; --chart-text: #9aa4b6;
+}
+[data-theme="dark"] .badge.good { background: #163a27; color: #8fdcae; }
+[data-theme="dark"] .badge.bad { background: #47201e; color: #ffb0a8; }
+
+/* Glass */
+:root[data-theme="glass"] {
+  --text: #14213d; --bg: #b9c8f5; --surface: rgba(255, 255, 255, .55); --border: rgba(255, 255, 255, .75); --line: rgba(40, 60, 120, .14);
+  --input-bg: rgba(255, 255, 255, .7); --input-border: rgba(80, 100, 170, .3); --label: #33436b; --muted: #47557a;
+  --head: rgba(255, 255, 255, .45); --hover: rgba(255, 255, 255, .7); --disabled: rgba(255, 255, 255, .35); --soft: rgba(255, 255, 255, .6);
+  --button-bg: rgba(255, 255, 255, .6); --accent: #4f46e5; --accent-dark: #4038c7;
+  --nav: rgba(28, 30, 84, .62); --nav-text: #e6e9ff; --nav-hover: rgba(255, 255, 255, .16); --nav-head: #b7bdf0;
+}
+[data-theme="glass"] body { background: linear-gradient(135deg, #a9c5ff 0%, #d9b8f5 45%, #ffc9d6 70%, #b4ecec 100%) fixed; }
+[data-theme="glass"] :is(.card, .tile, nav) { backdrop-filter: blur(18px) saturate(160%); box-shadow: 0 8px 28px rgba(31, 38, 135, .16); }
+[data-theme="glass"] :is(.card, .tile) { border-radius: 16px; }
+[data-theme="glass"] table { background: transparent; }
+[data-theme="glass"] main > table { background: var(--surface); border-radius: 14px; overflow: hidden; }
+[data-theme="glass"] dialog { background: rgba(245, 247, 255, .88); backdrop-filter: blur(24px); border: 1px solid #fff; border-radius: 18px; }
+[data-theme="glass"] :is(button, input, select, textarea) { border-radius: 10px; }
+
+/* Modern (skeuomorphic): raised buttons and cards, sunken fields */
+:root[data-theme="skeuo"] {
+  --text: #2b2620; --bg: #d9d4ca; --surface: #f6f2ea; --border: #b9b1a1; --line: #d6cfc0; --input-bg: #fffdf8; --input-border: #a59c8a;
+  --label: #5a5245; --muted: #716857; --head: #e9e3d6; --hover: #efe8d8; --disabled: #e4ded1; --soft: #e2dbcb; --button-bg: #eee9de;
+  --accent: #2c6aa8; --accent-dark: #22568a; --nav: #3a2f27; --nav-text: #eadfce; --nav-hover: #4b3e33; --nav-head: #b7a48b;
+}
+[data-theme="skeuo"] body { background: repeating-linear-gradient(45deg, rgba(255, 255, 255, .16) 0 2px, transparent 2px 4px), var(--bg); }
+[data-theme="skeuo"] nav { background: linear-gradient(90deg, #463a30, var(--nav) 70%, #2a221c); box-shadow: 3px 0 10px rgba(0, 0, 0, .35); }
+[data-theme="skeuo"] nav a.active { background: linear-gradient(#4a8fd1, #24598f); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35); }
+[data-theme="skeuo"] :is(.card, .tile, main > table) {
+  background: linear-gradient(#fdfbf6, #efeade); box-shadow: 0 1px 0 #fff inset, 0 3px 8px rgba(60, 45, 20, .25); }
+[data-theme="skeuo"] th { background: linear-gradient(#f4efe4, #ddd5c4); text-shadow: 0 1px 0 #fff; }
+[data-theme="skeuo"] button { background: linear-gradient(#fffdf8, #d9d1bf); box-shadow: 0 1px 0 #fff inset, 0 2px 3px rgba(60, 45, 20, .3); }
+[data-theme="skeuo"] button:active { box-shadow: inset 0 2px 5px rgba(60, 45, 20, .4); }
+[data-theme="skeuo"] :is(button.primary, .report-list button.on) {
+  background: linear-gradient(#4f97da, #24598f); border-color: #1c4670; text-shadow: 0 -1px 0 rgba(0, 0, 0, .4); }
+[data-theme="skeuo"] :is(input, select, textarea) { box-shadow: inset 0 2px 4px rgba(60, 45, 20, .22); }
+
+/* Red, black and white */
+:root[data-theme="redblack"] {
+  --text: #111; --bg: #fff; --surface: #fff; --border: #1a1a1a; --line: #e2e2e2; --input-border: #777; --label: #333; --muted: #5c5c5c;
+  --head: #fbeaea; --hover: #fdeeee; --disabled: #eee; --soft: #eee; --accent: #c8102e; --accent-dark: #9e0b23; --danger: #c8102e;
+  --danger-border: #e59aa5; --nav: #0b0b0b; --nav-text: #f2f2f2; --nav-hover: #262626; --nav-head: #ff5a6e;
+  --chart-mark: #c8102e; --chart-hover: #111; --chart-grid: #e6e6e6; --chart-axis: #888; --chart-text: #555;
+}
+[data-theme="redblack"] :is(.card, .tile) { border-top: 4px solid var(--accent); border-radius: 3px; }
+[data-theme="redblack"] th { color: #111; border-bottom: 2px solid #111; }
+[data-theme="redblack"] :is(button, input, select, textarea) { border-radius: 2px; }
+[data-theme="redblack"] nav { border-right: 4px solid var(--accent); }
