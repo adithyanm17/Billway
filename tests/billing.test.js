@@ -792,3 +792,65 @@ test('bank details print on quote, invoice and proforma; seal and signature can 
   t.api('documents.setMarks', { id: quote, seal: true, signature: false });
   assert.match(html(quote), /alt="seal"/);
 });
+
+test('enquiry: no prices or accounts, becomes a quotation, can be closed', () => {
+  const t = setup();
+  const enq = t.save({ doc_type: 'ENQ', customer_id: t.customer, ref_no: 'CUST-ENQ-7', subject: 'Brackets for line 2', lines: [{ part_id: t.part, qty: 25 }, { description: 'Special fixture', qty: 1 }] });
+  assert.equal(enq.doc_no, 'ENQ/26-27/0001');
+  const saved = t.doc(enq.id);
+  assert.equal(saved.progress, 'Open');
+  assert.equal(saved.total, 0);
+  assert.equal(t.api('ledger.trialBalance').dr, 0); // nothing posted
+  const html = t.api('print.build', { kind: 'doc', id: enq.id }).html;
+  assert.match(html, /ENQUIRY/);
+  assert.match(html, /Brackets for line 2/);
+  assert.doesNotMatch(html, /Total \(INR\)|Rate/);
+
+  const draft = t.api('documents.draftFrom', { type: 'QUOTE', sourceId: enq.id });
+  assert.equal(draft.ref_no, 'CUST-ENQ-7'); // the customer's reference carries over
+  assert.equal(draft.lines[0].rate, 100); // the part's sale rate
+  assert.equal(draft.lines[0].tax_percent, 18);
+  const quote = t.save(draft);
+  assert.equal(t.doc(enq.id).progress, 'Quoted');
+  assert.equal(t.doc(quote.id).source_no, enq.doc_no);
+  assert.throws(() => t.api('documents.cancel', { id: enq.id }), /already used/);
+  t.api('documents.cancel', { id: quote.id });
+  assert.equal(t.doc(enq.id).progress, 'Open');
+  t.api('documents.close', { id: enq.id, closed: true });
+  assert.equal(t.doc(enq.id).progress, 'Closed');
+  assert.throws(() => t.api('documents.draftFrom', { type: 'QUOTE', sourceId: enq.id }), /Reopen/);
+
+  // A prospect that is not a customer yet.
+  const prospect = t.save({ doc_type: 'ENQ', party_name: 'New Prospect Ltd', lines: [{ description: 'Gear', qty: 3 }] });
+  assert.equal(t.doc(prospect.id).customer_id, null);
+  assert.equal(t.save(t.api('documents.draftFrom', { type: 'QUOTE', sourceId: prospect.id })).doc_no, 'QT/26-27/0002'); // the second quotation of the test
+});
+
+test('order acknowledgement shows the advance received and the balance pending', () => {
+  const t = setup();
+  t.opening(20);
+  const order = t.save({ doc_type: 'ORDER', customer_id: t.customer, ref_no: 'PO-55', lines: [t.line(10)] }); // 1180
+  const html = () => t.api('print.build', { kind: 'ack', id: order.id }).html;
+  assert.match(html(), /ORDER ACKNOWLEDGEMENT/);
+  assert.match(html(), /No advance received yet/);
+  assert.match(html(), /Balance pending<\/th><th class="n">1,180.00/);
+
+  const adv = t.api('advances.save', { direction: 'IN', party_id: t.customer, ref_doc_id: order.id, adv_date: DATE, amount: 390, tds: 10, mode: 'UPI', txn_ref: 'UTR123' });
+  assert.equal(t.api('advances.list')[0].order_no, order.doc_no); // it is in the Advances module
+  assert.equal(t.doc(order.id).advance_paid, 400);
+  assert.equal(t.doc(order.id).advance_pending, 780);
+  assert.match(html(), new RegExp(adv.adv_no));
+  assert.match(html(), /UTR123/);
+  assert.match(html(), /Advance received<\/td><td class="n">400.00/);
+  assert.match(html(), /Balance pending<\/th><th class="n">780.00/);
+
+  t.api('advances.refund', { id: adv.id, amount: 100, use_date: DATE, mode: 'Cash' }); // money given back is no longer paid
+  assert.equal(t.doc(order.id).advance_pending, 880);
+
+  const inv = t.save(t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id })); // invoice straight from the order
+  assert.equal(inv.doc_no, 'INV/26-27/0001');
+  assert.equal(t.doc(order.id).progress, 'Completed');
+  assert.throws(() => t.api('print.build', { kind: 'ack', id: inv.id }), /sales order/);
+  t.api('documents.setMarks', { id: order.id, seal: false, signature: false });
+  assert.doesNotMatch(html(), /alt="seal"/);
+});

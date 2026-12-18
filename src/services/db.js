@@ -150,6 +150,7 @@ CREATE INDEX IF NOT EXISTS idx_entries_ledger ON voucher_entries(ledger_id);
 `;
 
 const SERIES = [
+  ['ENQ', 'Enquiry', 'ENQ/{FY}/{SEQ}'],
   ['QUOTE', 'Quotation', 'QT/{FY}/{SEQ}'],
   ['ORDER', 'Sales Order', 'SO/{FY}/{SEQ}'],
   ['PO', 'Purchase Order', 'PO/{FY}/{SEQ}'],

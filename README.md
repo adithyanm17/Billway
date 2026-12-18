@@ -8,7 +8,7 @@ Double-click `Start BillWay.bat`, or run `npm start`.
 
 ## Installer
 
-`dist\BillWay-Setup-1.12.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
+`dist\BillWay-Setup-1.13.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
 so Windows may show a warning: choose **More info → Run anyway**. Installing a newer version or uninstalling keeps your data.
 Rebuild after code changes with `npm run dist` (raise `version` in `package.json` first).
 
@@ -51,6 +51,14 @@ GitHub Actions tests, builds and creates a **draft** release. Open it under Rele
   completed by hand, reopened or cancelled. One that already has a receipt or invoice cannot be cancelled: mark it completed.
 - Reports: Sales Order Status, Purchase Order Status (Pending, Completed, Cancelled) and Excess Material.
 - Printed documents carry a Code 128 barcode of the document number.
+
+## Enquiries, order acknowledgement and advances on orders
+
+- **Sales → Enquiries** records what a customer or prospect asks for, with no prices. **Create Quotation** turns it into
+  a quotation (customer reference, items and sale rates carried over). Status: Open, Quoted, Closed or Cancelled.
+- A sales order has **Order Acknowledgement** (Print / PDF). It lists the advances received and the balance pending.
+- From the Sales Orders list, or the order itself: **Advance** records money received (it also shows under
+  Accounts > Advances), **Invoice** raises the invoice, **Acknowledgement** prints it.
 
 ## Delivery challans, customer receipts and scrap
 

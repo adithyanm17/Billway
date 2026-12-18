@@ -40,17 +40,17 @@ function amountInWords(amount) {
 }
 
 const TITLES = {
-  QUOTE: 'QUOTATION', ORDER: 'SALES ORDER', PO: 'PURCHASE ORDER', GR: 'GOODS RECEIPT NOTE',
+  ENQ: 'ENQUIRY', QUOTE: 'QUOTATION', ORDER: 'SALES ORDER', PO: 'PURCHASE ORDER', GR: 'GOODS RECEIPT NOTE',
   INVOICE: 'TAX INVOICE', CN: 'CREDIT NOTE', DN: 'DEBIT NOTE', SDN: 'DEBIT NOTE',
   DC: 'DELIVERY CHALLAN', SDC: 'DELIVERY CHALLAN', PI: 'PROFORMA INVOICE', CGR: 'GOODS RECEIPT NOTE',
 };
 const PARTY_LABEL = { PO: 'Supplier', GR: 'Received From', CGR: 'Received From', SDN: 'Supplier', DC: 'Deliver To', SDC: 'Deliver To' };
 const REF_LABEL = {
-  QUOTE: 'Enquiry Ref', ORDER: 'Customer PO No', INVOICE: "Buyer's PO No", PO: "Supplier's Quote Ref",
+  ENQ: "Customer's Enquiry Ref", QUOTE: 'Enquiry Ref', ORDER: 'Customer PO No', INVOICE: "Buyer's PO No", PO: "Supplier's Quote Ref",
   GR: 'Supplier Invoice No', CGR: "Customer's Ref No", DC: "Buyer's PO No", SDC: 'Reference', CN: 'Reference', DN: 'Reference', SDN: "Supplier's Ref",
 };
 const SOURCE_LABEL = {
-  ORDER: 'Quotation No', INVOICE: 'Order No', DC: 'Order No', GR: 'PO No', CN: 'Against Invoice', DN: 'Against Invoice', SDN: 'Against GR',
+  QUOTE: 'Our Enquiry No', ORDER: 'Quotation No', INVOICE: 'Order No', DC: 'Order No', GR: 'PO No', CN: 'Against Invoice', DN: 'Against Invoice', SDN: 'Against GR',
 };
 
 const CSS = `
@@ -113,15 +113,17 @@ function signBlock({ company, images, options }, doc) {
     </div><div>${esc(company.signatory_name)}<br>Authorised Signatory</div></div></div>`;
 }
 
-function documentHtml(ctx, doc) {
+// ack: advances received against a sales order, when the printout is the order acknowledgement.
+function documentHtml(ctx, doc, ack) {
   const { company } = ctx;
+  const priced = doc.doc_type !== 'ENQ'; // an enquiry has no prices
   const meta = [
     [`${{ GR: 'GR', PO: 'PO', CGR: 'GR', DC: 'Challan', SDC: 'Challan', INVOICE: 'Invoice', PI: 'Proforma', QUOTE: 'Quote', ORDER: 'Order' }[doc.doc_type] || 'Note'} No`,
       doc.revision ? `${doc.doc_no} (Rev ${doc.revision})` : doc.doc_no],
     ['Date', day(doc.doc_date)],
     [{ DC: 'Delivery Challan No', ORDER: 'Order No' }[doc.source_type] || SOURCE_LABEL[doc.doc_type] || 'Quotation No', doc.source_no],
     [REF_LABEL[doc.doc_type], doc.ref_no], ['Ref Date', day(doc.ref_date)],
-    [doc.doc_type === 'QUOTE' ? 'Valid Until' : doc.returnable ? 'Expected Return' : 'Due Date', day(doc.due_date)],
+    [{ QUOTE: 'Valid Until', ENQ: 'Reply By', ORDER: 'Requested Date' }[doc.doc_type] || (doc.returnable ? 'Expected Return' : 'Due Date'), day(doc.due_date)],
     ['Payment Terms', doc.payment_terms_days === null ? '' : `${doc.payment_terms_days} days`],
     ['Delivery Terms', doc.delivery_terms], ['Dispatched Through', doc.dispatch_through],
     ['Destination', doc.destination], ['E-way Bill No', doc.eway_bill_no],
@@ -136,9 +138,9 @@ function documentHtml(ctx, doc) {
   const hasDiscount = doc.lines.some((l) => l.discount_pct);
   const items = doc.lines.map((l, i) => `<tr><td class="n">${i + 1}</td>
     <td>${l.part_no ? `<b>${esc(l.part_no)}</b><br>` : ''}${lines(l.description)}${l.po_no ? `<br>PO: ${esc(l.po_no)}` : ''}${l.remarks ? `<br><i>${lines(l.remarks)}</i>` : ''}</td>
-    <td>${esc(l.hsn)}</td><td class="n">${l.qty}</td><td>${esc(l.uom)}</td><td class="n">${inr(l.rate)}</td>
-    ${hasDiscount ? `<td class="n">${l.discount_pct || ''}</td>` : ''}
-    <td class="n">${l.tax_percent}%</td><td class="n">${inr(l.taxable)}</td></tr>`).join('');
+    ${priced ? `<td>${esc(l.hsn)}</td>` : ''}<td class="n">${l.qty}</td><td>${esc(l.uom)}</td>
+    ${priced ? `<td class="n">${inr(l.rate)}</td>${hasDiscount ? `<td class="n">${l.discount_pct || ''}</td>` : ''}
+    <td class="n">${l.tax_percent}%</td><td class="n">${inr(l.taxable)}</td>` : ''}</tr>`).join('');
 
   const cgst = money(doc.tax_total / 2);
   const totals = [['Taxable Value', doc.subtotal],
@@ -156,29 +158,39 @@ function documentHtml(ctx, doc) {
     ${[...byHsn.values()].map((g) => `<tr><td>${esc(g.hsn)}</td><td class="n">${g.rate}%</td>
       <td class="n">${inr(g.taxable)}</td><td class="n">${inr(g.tax)}</td></tr>`).join('')}</table>` : '';
 
-  const bank = ['INVOICE', 'PI', 'QUOTE', 'DN'].includes(doc.doc_type) && company.bank_account
+  const bank = (['INVOICE', 'PI', 'QUOTE', 'DN'].includes(doc.doc_type) || ack) && company.bank_account
     ? `<div class="block"><b>Bank Details</b><br>${[['Account Name', company.bank_holder], ['Bank', company.bank_name],
       ['Branch', company.bank_branch], ['A/c No', company.bank_account], ['IFSC', company.bank_ifsc]]
       .filter(([, v]) => v).map(([k, v]) => `${k}: ${esc(v)}`).join('<br>')}</div>` : '';
 
-  const heading = doc.returnable ? 'RETURNABLE DELIVERY CHALLAN' : TITLES[doc.doc_type];
+  // Order acknowledgement: what the customer has paid in advance, and what is still to pay.
+  const received = ack ? `<table class="block"><tr><th colspan="5">Payment status</th></tr>
+    ${ack.rows.length ? `<tr><th>Advance No</th><th>Date</th><th>Mode</th><th>Reference</th><th class="n">Received (INR)</th></tr>
+    ${ack.rows.map((a) => `<tr><td>${esc(a.adv_no)}</td><td>${day(a.adv_date)}</td><td>${esc(a.mode)}</td><td>${esc(a.txn_ref)}</td>
+      <td class="n">${inr(a.held)}</td></tr>`).join('')}`
+    : '<tr><td colspan="5">No advance received yet.</td></tr>'}
+    <tr><td colspan="4">Order value</td><td class="n">${inr(doc.total)}</td></tr>
+    <tr><td colspan="4">Advance received</td><td class="n">${inr(ack.paid)}</td></tr>
+    <tr><th colspan="4">Balance pending</th><th class="n">${inr(ack.pending)}</th></tr></table>` : '';
+  const heading = ack ? 'ORDER ACKNOWLEDGEMENT' : doc.returnable ? 'RETURNABLE DELIVERY CHALLAN' : TITLES[doc.doc_type];
   return page(`${heading} ${doc.doc_no}`, `
     ${doc.status !== 'active' ? `<div class="watermark">${esc(doc.status.toUpperCase())}</div>` : ''}
     ${companyHeader(ctx, doc.doc_no)}<h2>${heading}</h2>
-    ${doc.subject ? `<div style="margin-bottom:6px"><b>Subject:</b> ${esc(doc.subject)}</div>` : ''}
+    ${doc.subject ? `<div style="margin-bottom:6px"><b>${doc.doc_type === 'ENQ' ? 'Requirement' : 'Subject'}:</b> ${esc(doc.subject)}</div>` : ''}
+    ${ack ? '<p>Thank you for your order. We acknowledge it as detailed below.</p>' : ''}
     <div class="boxes">${party}<div>${metaTable(meta)}</div></div>
-    <table><thead><tr><th class="n">#</th><th>Description</th><th>HSN</th><th class="n">Qty</th><th>UoM</th>
-      <th class="n">Rate</th>${hasDiscount ? '<th class="n">Disc %</th>' : ''}<th class="n">GST</th><th class="n">Amount</th></tr></thead>
+    <table><thead><tr><th class="n">#</th><th>Description</th>${priced ? '<th>HSN</th>' : ''}<th class="n">Qty</th><th>UoM</th>
+      ${priced ? `<th class="n">Rate</th>${hasDiscount ? '<th class="n">Disc %</th>' : ''}<th class="n">GST</th><th class="n">Amount</th>` : ''}</tr></thead>
       <tbody>${items}</tbody></table>
-    <table class="totals">${totals.map(([k, v]) => `<tr><td>${k}</td><td class="n">${inr(v)}</td></tr>`).join('')}
+    ${priced ? `<table class="totals">${totals.map(([k, v]) => `<tr><td>${k}</td><td class="n">${inr(v)}</td></tr>`).join('')}
       <tr><th>Total (INR)</th><th class="n">${inr(doc.total)}</th></tr>
       ${doc.advance ? `<tr><td>Less: advance adjusted</td><td class="n">${inr(doc.advance)}</td></tr>
       <tr><th>Balance due</th><th class="n">${inr(doc.balance)}</th></tr>` : ''}</table>
-    <div class="words">${esc(amountInWords(doc.total))}</div>
-    ${hsn}
+    <div class="words">${esc(amountInWords(doc.total))}</div>` : ''}
+    ${received}${ack ? '' : hsn}
     ${doc.notes ? `<div class="block"><b>Remarks</b><br>${lines(doc.notes)}</div>` : ''}
     ${doc.terms ? `<div class="block"><b>Terms &amp; Conditions</b><br>${lines(doc.terms)}</div>` : ''}
-    ${bank}${signBlock(ctx, doc)}`);
+    ${bank}${priced ? signBlock(ctx, doc) : ''}`);
 }
 
 function paymentHtml(ctx, pay, doc) {
@@ -277,6 +289,10 @@ function services(db) {
         return { html: statementHtml(ctx, s, from, to), name: `Statement ${s.ledger.name}` };
       }
       const doc = documents['documents.get']({ id });
+      if (kind === 'ack') {
+        if (doc.doc_type !== 'ORDER') fail('An acknowledgement is printed from a sales order');
+        return { html: documentHtml(ctx, doc, require('./documents').orderAdvances(db, doc)), name: `Acknowledgement ${doc.doc_no}` };
+      }
       return { html: documentHtml(ctx, doc), name: doc.doc_no };
     },
   };

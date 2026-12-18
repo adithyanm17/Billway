@@ -1,6 +1,8 @@
 'use strict';
 
 const DOC_UI = {
+  ENQ: { route: 'enquiries', title: 'Enquiries', one: 'Enquiry', party: 'customer', rate: 'sale_rate', ref: "Customer's Enquiry Ref", due: 'Reply By',
+    noPrice: true, closeWord: 'closed', next: [['QUOTE', 'Create Quotation']] },
   QUOTE: { route: 'quotes', title: 'Quotations', one: 'Quotation', party: 'customer', rate: 'sale_rate', ref: 'Enquiry Ref', due: 'Valid Until',
     next: [['ORDER', 'Convert to Order'], ['PI', 'Proforma Invoice']] },
   ORDER: { route: 'orders', title: 'Sales Orders', one: 'Sales Order', party: 'customer', rate: 'sale_rate', ref: 'Customer PO No', due: 'Requested Date',
@@ -23,13 +25,16 @@ const DOC_UI = {
 };
 const NOTE_TYPES = ['CN', 'DN', 'SDN'];
 const HAS_STATUS = ['ORDER', 'PO'];
+// What each document that can be closed by hand is called while it is still open.
+const OPEN_STATE = { ORDER: 'Pending', PO: 'Pending', ENQ: 'Open' };
+const CLOSABLE = Object.keys(OPEN_STATE);
 // Screens that serve both suppliers and customers: one list, one document type for each.
 const PARTY_TYPES = { GR: ['GR', 'CGR'], DC: ['DC', 'SDC'] };
 const listOf = (type) => Object.keys(PARTY_TYPES).find((k) => PARTY_TYPES[k].includes(type)) || type;
-const FILTERS = { ORDER: ['Pending', 'Completed', 'Cancelled'], PO: ['Pending', 'Completed', 'Cancelled'],
+const FILTERS = { ENQ: ['Open', 'Quoted', 'Closed', 'Cancelled'], ORDER: ['Pending', 'Completed', 'Cancelled'], PO: ['Pending', 'Completed', 'Cancelled'],
   DC: ['Pending return', 'Returned', 'Not invoiced', 'Invoiced', 'Delivered', 'Cancelled'] };
 // Files kept against these documents.
-const FILE_PANELS = { ORDER: 'Customer PO', PO: "Supplier's quote" };
+const FILE_PANELS = { ENQ: 'Customer enquiry', ORDER: 'Customer PO', PO: "Supplier's quote" };
 // Screens where open items can be picked from earlier documents, several at a time.
 const PICKERS = {
   GR: { method: 'documents.pendingPOs', title: 'Purchase orders', word: 'PO', partyWord: 'supplier',
@@ -39,9 +44,10 @@ const PICKERS = {
 };
 
 async function setClosed(doc, closed, done) {
-  if (closed && !(await confirmAction(`Mark ${doc.doc_no} completed? Anything still pending will no longer be expected.`, 'Mark completed'))) return;
+  const word = DOC_UI[doc.doc_type].closeWord || 'completed';
+  if (closed && !(await confirmAction(`Mark ${doc.doc_no} ${word}? ${doc.doc_type === 'ENQ' ? 'It will no longer count as open.' : 'Anything still pending will no longer be expected.'}`, `Mark ${word}`))) return;
   await api('documents.close', { id: doc.id, closed });
-  toast(`${doc.doc_no} ${closed ? 'marked completed' : 'reopened'}`);
+  toast(`${doc.doc_no} ${closed ? `marked ${word}` : 'reopened'}`);
   done();
 }
 
@@ -55,8 +61,15 @@ async function cancelDocument(doc, done) {
 function statusActions(row, done) {
   if (row.status !== 'active') return '';
   const button = (label, onclick, cls = 'small') => h('button', { class: cls, onclick: (e) => { e.stopPropagation(); onclick(); } }, label);
+  const open = row.progress === OPEN_STATE[row.doc_type];
+  const word = DOC_UI[row.doc_type].closeWord || 'completed';
   return [
-    row.closed ? button('Reopen', () => setClosed(row, false, done)) : row.progress === 'Pending' ? button('Mark completed', () => setClosed(row, true, done)) : null,
+    // Straight from the list: the acknowledgement, an advance and the invoice of an order, the quotation of an enquiry.
+    open && row.doc_type === 'ORDER' ? [button('Acknowledgement', () => preview({ kind: 'ack', id: row.id })), ' ',
+      button('Advance', () => newAdvance('IN', { party_id: row.customer_id, ref_doc_id: row.id }, done)), ' ',
+      button('Invoice', () => editDocument('INVOICE', { from: row.id })), ' '] : null,
+    open && row.doc_type === 'ENQ' ? [button('Create Quotation', () => editDocument('QUOTE', { from: row.id })), ' '] : null,
+    row.closed ? button('Reopen', () => setClosed(row, false, done)) : open ? button(`Mark ${word}`, () => setClosed(row, true, done)) : null,
     ' ', button('Cancel', () => cancelDocument(row, done), 'small danger'),
   ];
 }
@@ -148,10 +161,10 @@ async function listDocuments(docType) {
   const holder = h('div');
   const columns = [
     ['Number', (r) => (r.revision ? `${r.doc_no} Rev ${r.revision}` : r.doc_no)], ['Date', (r) => day(r.doc_date)],
-    ...partyColumns, ...(type === 'GR' ? [['PO No', 'po_nos']] : []), [types.length > 1 ? 'Ref No' : ui.ref, 'ref_no'], ['Total', (r) => inr(r.total), 'n'],
+    ...partyColumns, ...(type === 'GR' ? [['PO No', 'po_nos']] : []), [types.length > 1 ? 'Ref No' : ui.ref, 'ref_no'], ...(ui.noPrice ? [] : [['Total', (r) => inr(r.total), 'n']]),
     ...(ui.money ? [['Balance', (r) => (r.balance === null ? '' : inr(r.balance)), 'n']] : []),
     ['Status', (r) => badge(r.progress)],
-    ...(HAS_STATUS.includes(type) ? [['', (r) => statusActions(r, () => listDocuments(type)), 'n']] : []),
+    ...(CLOSABLE.includes(type) ? [['', (r) => statusActions(r, () => listDocuments(type)), 'n']] : []),
     ...(type === 'DC' ? [['Returnable', (r) => (r.returnable ? 'Yes' : '')]] : []),
     ...(type === 'QUOTE' ? [['', (r) => (r.progress === 'Open'
       ? h('button', { class: 'small', onclick: (e) => { e.stopPropagation(); editDocument('ORDER', { from: r.id }); } }, 'Convert to Order') : ''), 'n']] : []),
@@ -190,22 +203,22 @@ async function editDocument(type, opts) {
   const partyKey = `${ui.party}_id`;
   const companyState = settings.company.state_code || '';
 
-  const partyOptions = [['', type === 'QUOTE' ? '— new prospect (type name) —' : `— choose ${ui.party} —`],
+  const partyOptions = [['', ['QUOTE', 'ENQ'].includes(type) ? '— new prospect (type name) —' : `— choose ${ui.party} —`],
     ...parties.filter((p) => p.active || p.id === doc[partyKey]).map((p) => [p.id, p.name])];
   const headFields = [
     { name: partyKey, label: ui.party === 'customer' ? 'Customer' : 'Supplier', type: 'select', options: partyOptions, cls: 'wide', disabled: !!(doc.source_id && doc[partyKey]) },
-    ...(type === 'QUOTE' ? [{ name: 'party_name', label: 'Prospect name' }] : []),
+    ...(['QUOTE', 'ENQ'].includes(type) ? [{ name: 'party_name', label: 'Prospect name' }] : []),
     ...(!doc.id && !NOTE_TYPES.includes(type) ? [{ name: 'doc_no', label: 'Number (blank = automatic)' }] : []),
     { name: 'doc_date', label: 'Date', type: 'date' },
     { name: 'ref_no', label: ui.ref }, { name: 'ref_date', label: 'Ref Date', type: 'date' },
-    ...(ui.due ? [{ name: 'due_date', label: ui.due, type: 'date' }, { name: 'payment_terms_days', label: 'Payment Terms (days)', type: 'number' }] : []),
+    ...(ui.due ? [{ name: 'due_date', label: ui.due, type: 'date' }, ...(ui.noPrice ? [] : [{ name: 'payment_terms_days', label: 'Payment Terms (days)', type: 'number' }])] : []),
     ...(['QUOTE', 'ORDER', 'PO'].includes(type) ? [{ name: 'delivery_terms', label: 'Delivery Terms' }] : []),
     ...(type === 'INVOICE' ? [{ name: 'dispatch_through', label: 'Dispatched Through' }, { name: 'destination', label: 'Destination' }, { name: 'eway_bill_no', label: 'E-way Bill No' }] : []),
     ...(['GR', 'CGR'].includes(type) ? [{ name: 'eway_bill_no', label: 'E-way Bill No' }] : []),
     ...(['DC', 'SDC'].includes(type) && !doc.source_id ? [{ name: 'returnable', label: 'Returnable (goods come back, e.g. job work)', type: 'checkbox', cls: 'wide', default: false },
       { name: 'due_date', label: 'Expected Return', type: 'date' }] : []),
     ...(['DC', 'SDC'].includes(type) ? [{ name: 'dispatch_through', label: 'Dispatched Through' }, { name: 'destination', label: 'Destination' }, { name: 'eway_bill_no', label: 'E-way Bill No' }] : []),
-    ...(type === 'QUOTE' ? [{ name: 'subject', label: 'Subject', cls: 'wide' }] : []),
+    ...(['QUOTE', 'ENQ'].includes(type) ? [{ name: 'subject', label: type === 'ENQ' ? 'Requirement' : 'Subject', cls: 'wide' }] : []),
     { name: 'party_contact', label: 'Kind Attention' }, { name: 'party_gstin', label: 'GSTIN' },
     { name: 'party_state', label: 'State' }, { name: 'party_state_code', label: 'State Code' },
     { name: 'party_address', label: 'Address', type: 'textarea', cls: 'wide' },
@@ -219,19 +232,22 @@ async function editDocument(type, opts) {
   const totals = h('div', { class: 'totals' });
   const activeParts = parts.filter((p) => p.active);
   const datalist = h('datalist', { id: 'part-list' }, activeParts.map((p) => h('option', { value: p.part_no }, p.name)));
+  // An enquiry lists what is wanted, without prices.
   const COLS = [['part', 'Part No', 130], ['description', 'Description', 0], ['hsn', 'HSN', 80], ['qty', 'Qty', 80], ['uom', 'UoM', 60],
-    ['rate', 'Rate', 100], ['discount_pct', 'Disc %', 65], ['tax_percent', 'GST %', 65]];
+    ['rate', 'Rate', 100], ['discount_pct', 'Disc %', 65], ['tax_percent', 'GST %', 65]].filter(([k]) => !ui.noPrice || ['part', 'description', 'qty', 'uom'].includes(k));
 
   const recalc = () => {
     let sub = 0;
     let tax = 0;
     [...tbody.children].forEach((tr) => {
-      const v = (n) => Number(tr.querySelector(`[data-k="${n}"]`).value) || 0;
+      const v = (n) => Number(tr.querySelector(`[data-k="${n}"]`)?.value) || 0;
       const taxable = Math.round(v('qty') * v('rate') * (1 - v('discount_pct') / 100) * 100) / 100;
       sub += taxable;
       tax += Math.round(taxable * v('tax_percent')) / 100;
-      tr.querySelector('.amount').textContent = inr(taxable);
+      const amount = tr.querySelector('.amount');
+      if (amount) amount.textContent = inr(taxable);
     });
+    if (ui.noPrice) { totals.replaceChildren(); return; }
     const exact = Math.round((sub + tax) * 100) / 100;
     const total = settings.options.round_off ? Math.round(exact) : exact;
     const code = input('party_state_code').value.trim();
@@ -263,7 +279,7 @@ async function editDocument(type, opts) {
       tr.addEventListener('input', check);
       tr.check = check;
     }
-    tr.append(h('td', { class: 'n amount' }),
+    tr.append(ui.noPrice ? '' : h('td', { class: 'n amount' }),
       h('td', { style: 'width:36px' }, h('button', { type: 'button', class: 'small', title: 'Remove line', onclick: () => { tr.remove(); recalc(); } }, '×')));
     tr.addEventListener('input', recalc);
     cell('part').addEventListener('change', (e) => {
@@ -275,9 +291,9 @@ async function editDocument(type, opts) {
       if (!part) return;
       e.target.value = part.part_no;
       cell('description').value = part.name;
-      cell('hsn').value = part.hsn || '';
       cell('uom').value = part.uom;
-      cell('rate').value = part[ui.rate];
+      if (cell('hsn')) cell('hsn').value = part.hsn || '';
+      if (cell('rate')) cell('rate').value = part[ui.rate];
       recalc();
     });
     tr.read = () => ({
@@ -353,6 +369,7 @@ async function editDocument(type, opts) {
   if (partySwitch) partySwitch.value = type;
   if (doc.id) {
     actions.push(h('button', { onclick: () => preview({ kind: 'doc', id: doc.id }) }, 'Print / PDF'));
+    if (type === 'ORDER') actions.push(h('button', { onclick: () => preview({ kind: 'ack', id: doc.id }) }, 'Order Acknowledgement'));
     actions.push(excelButton(doc.doc_no, () => {
       const items = sheet('Items', [['#', 'line_no'], ['Part No', 'part_no'], ['Description', 'description'], ['HSN', 'hsn'],
         ['Qty', 'qty'], ['UoM', 'uom'], ['Rate', 'rate'], ['Disc %', 'discount_pct'], ['GST %', 'tax_percent'],
@@ -377,8 +394,8 @@ async function editDocument(type, opts) {
       if (doc.returnable && doc.progress === 'Pending return') {
         actions.push(h('button', { class: 'primary', onclick: () => recordReturn(doc, reload) }, 'Record Return'));
       }
-      if (HAS_STATUS.includes(type) && (doc.closed || doc.progress === 'Pending')) {
-        actions.push(h('button', { onclick: () => setClosed(doc, !doc.closed, reload) }, doc.closed ? 'Reopen' : 'Mark Completed'));
+      if (CLOSABLE.includes(type) && (doc.closed || doc.progress === OPEN_STATE[type])) {
+        actions.push(h('button', { onclick: () => setClosed(doc, !doc.closed, reload) }, doc.closed ? 'Reopen' : `Mark ${ui.closeWord ? 'Closed' : 'Completed'}`));
       }
       actions.push(h('button', { class: 'danger', onclick: () => cancelDocument(doc, reload) }, 'Cancel Document'));
     }
@@ -391,13 +408,14 @@ async function editDocument(type, opts) {
   const summary = [doc.source_no && `From ${doc.source_no}`, doc.progress && `Status: ${doc.progress}`,
     doc.related?.length && `Used in ${doc.related.join(', ')}`,
     ui.money && doc.id && doc.status === 'active' && `Paid ${inr(doc.paid)}${doc.advance ? `, advance adjusted ${inr(doc.advance)}` : ''}, balance ${inr(doc.balance)}`,
+    type === 'ORDER' && doc.advance_paid > 0 && `Advance received ${inr(doc.advance_paid)}, still to pay ${inr(doc.advance_pending)}`,
     available.length && `Unused advance available: ${inr(available.reduce((s, a) => s + a.unused, 0))}`].filter(Boolean).join('  •  ');
 
   const form = h('fieldset', { disabled: locked, style: 'border:0;padding:0;margin:0;min-width:0' },
     h('div', { class: 'card' }, head),
     h('div', { class: 'card' }, datalist,
       h('table', { class: 'lines' }, h('thead', null, h('tr', null, COLS.map(([, label]) => h('th', null, label)), PICKERS[type] ? h('th', null, type === 'GR' ? 'PO' : 'Order') : null,
-        h('th', { class: 'n' }, 'Amount'), h('th'))), tbody),
+        ui.noPrice ? null : h('th', { class: 'n' }, 'Amount'), h('th'))), tbody),
       h('button', { type: 'button', class: 'small', style: 'margin-top:8px', onclick: () => { addRow({}); recalc(); } }, '+ Add item'),
       totals),
     h('div', { class: 'card' }, bottom));

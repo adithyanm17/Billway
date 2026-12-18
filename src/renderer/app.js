@@ -2,7 +2,7 @@
 
 const NAV = [
   ['', [['dashboard', 'Dashboard']]],
-  ['Sales', [['quotes', 'Quotations'], ['orders', 'Sales Orders'], ['proforma', 'Proforma Invoices'], ['invoices', 'Invoices']]],
+  ['Sales', [['enquiries', 'Enquiries'], ['quotes', 'Quotations'], ['orders', 'Sales Orders'], ['proforma', 'Proforma Invoices'], ['invoices', 'Invoices']]],
   ['Purchase', [['purchase-orders', 'Purchase Orders'], ['receipts', 'Goods Receipts'], ['purchase-history', 'Purchase History']]],
   ['Stock', [['stock', 'Stock'], ['movements', 'Material Transactions'], ['scrap', 'Scrap'], ['challans', 'Delivery Challans']]],
   ['Accounts', [['payments', 'Payments'], ['advances', 'Advances'], ['credit-notes', 'Credit Notes'], ['debit-notes', 'Debit Notes (Cust.)'],

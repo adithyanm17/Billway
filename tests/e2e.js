@@ -466,6 +466,41 @@ async function run() {
   await step('a copy run from source says it cannot update itself', () => page(`
     await t.go('settings', 'Settings'); await t.click('Check for updates'); await t.toast('only in the installed app');`));
 
+  await step('enquiry to quotation; order list: acknowledgement, advance and invoice buttons', async () => {
+    await page(`
+      await t.go('enquiries', 'Enquiries'); await t.click('New Enquiry'); await t.heading('New Enquiry');
+      if (t.root().textContent.includes('GST %') || t.root().textContent.includes('Taxable')) throw new Error('prices shown on an enquiry');
+      t.set('customer_id', 'Ganesh'); t.set('subject', 'Need 40 brackets'); t.set('part', 'BRK-001'); t.set('qty', '40');
+      await t.click('Save'); await t.heading('ENQ/');
+      await t.click('Create Quotation'); await t.heading('New Quotation');
+      await t.click('Save'); await t.heading('QT/');
+      await t.go('quotes', 'Quotations'); await t.go('enquiries', 'Enquiries');
+      await t.wait(() => t.root().textContent.includes('Quoted'), 'enquiry quoted');`);
+    await shot('20-enquiries');
+    const api = main.getApi();
+    const order = api.call('documents.save', { doc_type: 'ORDER', doc_date: new Date().toISOString().slice(0, 10),
+      customer_id: api.call('masters.list', { kind: 'customers' })[0].id, ref_no: 'PO-9',
+      lines: [{ part_id: api.call('masters.list', { kind: 'parts' })[0].id, qty: 3, rate: 250, tax_percent: 18 }] });
+    await page(`
+      await t.go('orders', 'Sales Orders');
+      const row = [...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${order.doc_no}'));
+      [...row.querySelectorAll('button')].find((b) => b.textContent === 'Advance').click();
+      await t.wait(() => document.querySelector('dialog'), 'advance dialog');
+      t.set('amount', '300'); await t.click('Save'); await t.toast('saved'); await t.closed();
+      [...[...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${order.doc_no}')).querySelectorAll('button')]
+        .find((b) => b.textContent === 'Acknowledgement').click();
+      const frame = await t.wait(() => document.querySelector('dialog.preview iframe'), 'acknowledgement');
+      await t.wait(() => frame.srcdoc.includes('ORDER ACKNOWLEDGEMENT') && frame.srcdoc.includes('300.00'), 'advance on acknowledgement');`);
+    await new Promise((r) => setTimeout(r, 1500));
+    await shot('21-acknowledgement');
+    await page(`
+      await t.click('Close');
+      [...[...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${order.doc_no}')).querySelectorAll('button')]
+        .find((b) => b.textContent === 'Invoice').click();
+      await t.heading('New Invoice');`);
+    await page("location.hash = 'dashboard'; await t.heading('Dashboard');");
+  });
+
   await step('update entry is last in the menu, and every theme can be chosen', async () => {
     await page(`
       if ([...document.querySelectorAll('#nav a')].pop().textContent !== 'Check for updates') throw new Error('update entry not last');

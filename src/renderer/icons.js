@@ -2,6 +2,7 @@
 // Menu icons, drawn as 24x24 line art.
 const ICON_PATHS = {
   dashboard: 'M3 3h8v8H3zM13 3h8v5h-8zM13 12h8v9h-8zM3 15h8v6H3z',
+  enquiries: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l5 5M9.500 9.500a1.800 1.800 0 1 1 2.500 1.700c-.6.300-1 .8-1 1.500M11 14.600v.1',
   quotes: 'M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5',
   orders: 'M9 4h6v3H9zM9 5H5v16h14V5h-4M9 13l2 2 4-4',
   invoices: 'M5 3h14v18l-2.3-1.5L14.4 21 12 19.500 9.6 21l-2.3-1.500L5 21zM9 8h6M9 12h6M9 16h3',

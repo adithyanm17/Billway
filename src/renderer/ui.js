@@ -132,9 +132,9 @@ const MARKABLE = ['QUOTE', 'PO', 'INVOICE', 'PI', 'DC', 'SDC'];
 
 // Tick boxes for the preview of one such document; onChange redraws it.
 async function markBoxes(args, onChange) {
-  if (args.kind !== 'doc') return null;
+  if (!['doc', 'ack'].includes(args.kind)) return null;
   const doc = await api('documents.get', { id: args.id });
-  if (!MARKABLE.includes(doc.doc_type)) return null;
+  if (args.kind === 'doc' && !MARKABLE.includes(doc.doc_type)) return null;
   const { images, options } = await api('settings.get');
   const boxes = [['seal', 'Seal'], ['signature', 'Signature']].map(([key, label]) => h('label', { class: 'check' },
     h('input', { type: 'checkbox', name: `mark_${key}`, disabled: !images[key],

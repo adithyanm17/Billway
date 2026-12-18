@@ -6,7 +6,9 @@ const { postDocument, removeVoucher } = require('./ledger');
 const { fail, money, qty, text, num, date } = require('./util');
 
 const TYPES = {
-  QUOTE: { party: 'customer' },
+  // An enquiry is a request from a customer or prospect: no prices, no stock, no accounts.
+  ENQ: { party: 'customer' },
+  QUOTE: { party: 'customer', source: 'ENQ' },
   ORDER: { party: 'customer', source: 'QUOTE' },
   // An invoice can cover several orders or challans, linked line by line.
   INVOICE: { party: 'customer', source: ['ORDER', 'DC'], stock: -1, manySources: true },
@@ -90,6 +92,18 @@ function balanceOf(db, doc) {
   return { credit, debit, paid, advance, balance: money(doc.total + debit - credit - paid - advance) };
 }
 
+// Advances received against one sales order, and what is still to be paid on it.
+function orderAdvances(db, order) {
+  const refunds = db.prepare("SELECT COALESCE(SUM(amount),0) AS v FROM advance_uses WHERE advance_id=? AND kind='refund' AND status='active'");
+  const rows = db.prepare("SELECT * FROM advances WHERE ref_doc_id=? AND direction='IN' AND status='active' ORDER BY adv_date, id")
+    .all(order.id).map((a) => {
+      const refunded = money(refunds.get(a.id).v);
+      return { ...a, gross: money(a.amount + a.tds), refunded, held: money(a.amount + a.tds - refunded) };
+    });
+  const paid = money(rows.reduce((sum, a) => sum + a.held, 0));
+  return { rows, paid, pending: money(Math.max(0, order.total - paid)) };
+}
+
 function progress(db, doc) {
   if (doc.status !== 'active') return doc.status === 'revised' ? 'Revised' : 'Cancelled';
   if (doc.doc_type === 'INVOICE' || doc.doc_type === 'GR') {
@@ -112,6 +126,7 @@ function progress(db, doc) {
     const done = (l) => (doc.doc_type === 'ORDER' ? invoiced(db, l.id) : usedQty(db, l.id, 'GR'));
     return lines.every((l) => done(l) >= l.qty) ? 'Completed' : 'Pending';
   }
+  if (doc.doc_type === 'ENQ') return doc.closed ? 'Closed' : activeChildren(db, doc.id).length ? 'Quoted' : 'Open';
   if (doc.doc_type === 'QUOTE') return activeChildren(db, doc.id).length ? 'Ordered' : 'Open';
   if (doc.doc_type === 'PI') return 'Issued';
   return { CGR: 'Received', SDC: 'Delivered' }[doc.doc_type] || 'Posted';
@@ -147,7 +162,7 @@ function partyFields(db, type, data, company) {
   const id = data[`${spec.party}_id`];
   let master = null;
   if (id) master = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id) || fail('Party not found');
-  if (!master && type !== 'QUOTE') fail(`Choose a ${spec.party}`);
+  if (!master && !['QUOTE', 'ENQ'].includes(type)) fail(`Choose a ${spec.party}`);
   const name = master ? master.name : text(data.party_name) || fail('Choose a customer or type a name');
   const pick = (key, masterKey) => (data[key] !== undefined ? text(data[key]) : text(master && master[masterKey]));
   const stateCode = pick('party_state_code', 'state_code');
@@ -220,7 +235,7 @@ function save(db, data) {
 
     const header = partyFields(db, type, data, company);
     if (source && (source.customer_id !== header.customer_id || source.supplier_id !== header.supplier_id)) {
-      if (!(source.doc_type === 'QUOTE' && source.customer_id === null)) fail(`Party must match ${source.doc_no}`);
+      if (!(['QUOTE', 'ENQ'].includes(source.doc_type) && source.customer_id === null)) fail(`Party must match ${source.doc_no}`);
     }
     if (source && spec.needsSource) header.inter_state = source.inter_state; // tax split follows the original
     HEADER_TEXT.forEach((f) => { header[f] = text(data[f]); });
@@ -394,6 +409,10 @@ function services(db) {
         WHERE r.doc_id=? AND r.status='active' ORDER BY r.return_date, r.id`).all(id);
     }
     if (doc.doc_type === 'INVOICE' || doc.doc_type === 'GR') Object.assign(doc, balanceOf(db, doc));
+    if (doc.doc_type === 'ORDER') {
+      const advance = orderAdvances(db, doc);
+      Object.assign(doc, { advance_paid: advance.paid, advance_pending: advance.pending });
+    }
     if (doc.doc_type === 'INVOICE' || doc.doc_type === 'GR') {
       doc.advance_uses = db.prepare(`SELECT u.*, a.adv_no FROM advance_uses u JOIN advances a ON a.id=u.advance_id
         WHERE u.doc_id=? AND u.kind='adjust' AND u.status='active' ORDER BY u.id`).all(id);
@@ -452,6 +471,15 @@ function services(db) {
         .forEach((f) => { draft[f] = source[f]; });
       if (type === 'ORDER') Object.assign(draft, { ref_no: '', ref_date: '' });
       if (type === 'INVOICE') Object.assign(draft, { ref_no: source.ref_no, ref_date: source.ref_date });
+      if (type === 'QUOTE') {
+        // The customer's own enquiry reference carries over; rates start from the part's sale rate.
+        Object.assign(draft, { ref_no: source.ref_no, ref_date: source.ref_date });
+        const priceOf = db.prepare('SELECT sale_rate, tax_percent FROM parts WHERE id=?');
+        draft.lines = draft.lines.map((l) => {
+          const part = l.part_id ? priceOf.get(l.part_id) : null;
+          return { ...l, rate: part ? part.sale_rate : l.rate, tax_percent: part ? part.tax_percent : 18 };
+        });
+      }
       if (copyOnly) {
         delete draft.source_id;
         draft.lines = lines.map(({ source_line_id, pending, po_no, ...l }) => l);
@@ -510,7 +538,7 @@ function services(db) {
     // Mark an order or PO completed even though something is still pending, or reopen it.
     'documents.close': ({ id, closed }) => {
       const doc = getDoc(db, id);
-      if (!['ORDER', 'PO'].includes(doc.doc_type)) fail('Only orders and purchase orders can be marked completed');
+      if (!['ORDER', 'PO', 'ENQ'].includes(doc.doc_type)) fail('Only enquiries, orders and purchase orders can be marked completed');
       if (doc.status !== 'active') fail(`${doc.doc_no} is ${doc.status}`);
       db.prepare('UPDATE documents SET closed=? WHERE id=?').run(closed ? 1 : 0, id);
       return true;
@@ -530,4 +558,4 @@ function services(db) {
 }
 
 module.exports = services;
-Object.assign(module.exports, { balanceOf, getDoc, progress, usedQty, invoiced, returnedQty });
+Object.assign(module.exports, { balanceOf, getDoc, progress, usedQty, invoiced, returnedQty, orderAdvances });

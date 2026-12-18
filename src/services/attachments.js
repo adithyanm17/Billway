@@ -33,7 +33,7 @@ function services(db) {
       return ['part_id', part_id];
     }
     const doc = db.prepare('SELECT doc_type FROM documents WHERE id=?').get(doc_id || 0) || fail('Save the document first');
-    if (!['ORDER', 'PO'].includes(doc.doc_type)) fail('Files can be added to parts, sales orders and purchase orders');
+    if (!['ORDER', 'PO', 'ENQ'].includes(doc.doc_type)) fail('Files can be added to parts, enquiries, sales orders and purchase orders');
     return ['doc_id', doc_id];
   };
 
