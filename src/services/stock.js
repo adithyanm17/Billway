@@ -19,9 +19,14 @@ function avgCost(db, partId) {
 
 function services(db) {
   return {
-    'stock.scrap': ({ part_id, qty: amount, reason, scrap_date }) => tx(db, () => {
-      const part = db.prepare('SELECT * FROM parts WHERE id=?').get(part_id) || fail('Choose a part');
-      if (!part.track_stock) fail('This part does not keep stock');
+    'stock.scrap': ({ id, part_id, qty: amount, reason, scrap_date }) => tx(db, () => {
+      // Editing an entry puts its quantity back first, then scraps the corrected one.
+      if (id) {
+        const was = db.prepare("SELECT * FROM scrap WHERE id=? AND status='active'").get(id) || fail('A restored entry cannot be changed');
+        addMove(db, { part_id: was.part_id, move_date: was.scrap_date, qty: was.qty, unit_cost: 0, reason: 'SCRAP RESTORED', note: was.reason });
+      }
+      const part = db.prepare('SELECT * FROM parts WHERE id=?').get(part_id) || fail('Choose an item');
+      if (!part.track_stock) fail('This item does not keep stock');
       date(scrap_date, 'Date');
       const q = qty(num(amount, 'Quantity'));
       if (q <= 0) fail('Enter the quantity to scrap');
@@ -29,7 +34,8 @@ function services(db) {
       const available = onHand(db, part.id);
       if (q > available) fail(`Only ${available} ${part.uom} of ${part.part_no} is in stock`);
       const cost = avgCost(db, part.id);
-      db.prepare('INSERT INTO scrap (part_id,scrap_date,qty,unit_cost,reason) VALUES (?,?,?,?,?)').run(part.id, scrap_date, q, cost, why);
+      if (id) db.prepare('UPDATE scrap SET part_id=?, scrap_date=?, qty=?, unit_cost=?, reason=? WHERE id=?').run(part.id, scrap_date, q, cost, why, id);
+      else db.prepare('INSERT INTO scrap (part_id,scrap_date,qty,unit_cost,reason) VALUES (?,?,?,?,?)').run(part.id, scrap_date, q, cost, why);
       addMove(db, { part_id: part.id, move_date: scrap_date, qty: -q, unit_cost: 0, reason: 'SCRAP', note: why });
       return true;
     }),
@@ -66,8 +72,8 @@ function services(db) {
 
     // Opening stock and physical-count corrections: enter the quantity actually counted.
     'stock.adjust': ({ part_id, counted, unit_cost, move_date, note }) => tx(db, () => {
-      const part = db.prepare('SELECT * FROM parts WHERE id=?').get(part_id) || fail('Choose a part');
-      if (!part.track_stock) fail('This part does not keep stock');
+      const part = db.prepare('SELECT * FROM parts WHERE id=?').get(part_id) || fail('Choose an item');
+      if (!part.track_stock) fail('This item does not keep stock');
       date(move_date, 'Date');
       if (counted === '' || counted === null || counted === undefined) fail('Enter the counted quantity');
       const diff = qty(num(counted, 'Quantity') - onHand(db, part.id));

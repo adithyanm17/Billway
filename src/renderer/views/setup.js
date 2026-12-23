@@ -11,8 +11,34 @@ async function restoreBackup() {
 }
 
 function wizard(step, title, ...content) {
-  show(h('div', { class: 'card wizard' }, h('img', { class: 'logo', src: 'logo.png', alt: 'BillWay' }),
+  show(h('div', { class: 'card wizard' }, h('img', { class: 'logo', src: companyBrand.logo || 'logo.png', alt: 'Logo' }),
     h('p', { class: 'muted step' }, step), h('h3', null, title), content));
+}
+
+// Choosing where everything is kept: at first opening, once for existing data, and from Settings.
+// Returns false if nothing was changed.
+async function changeDataFolder() {
+  const found = await api('native.pickDataFolder');
+  if (!found) return false;
+  if (found.same) { toast('The data is already in that folder'); return false; }
+  const question = found.hasData
+    ? `${found.folder} already holds BillWay data. Open that data? The data in use now stays where it is.`
+    : `Keep the data in ${found.folder}? Everything is copied there, with all files and pictures.`;
+  if (!(await confirmAction(question, found.hasData ? 'Open that data' : 'Move there'))) return false;
+  const { folder, kept } = await api('native.useDataFolder', { useExisting: found.hasData });
+  toast(found.hasData ? `Now using the data in ${folder}` : `Data moved to ${folder}. A copy of the old file is at ${kept}`);
+  return true;
+}
+
+async function locationStep(next) {
+  const { folder } = await api('native.dataLocation');
+  wizard('Where your data is saved', 'Choose a folder for your data',
+    h('p', null, 'Documents, accounts, attached files, photos and logos are all saved in this folder:'),
+    h('p', null, h('b', null, folder)),
+    h('p', { class: 'muted' }, 'Pick a folder on this computer. Network and cloud-synced folders (OneDrive, Google Drive) can damage the data.'),
+    h('div', { class: 'choice' },
+      h('button', { class: 'primary', onclick: async () => { await api('native.useDataFolder', { keep: true }); next(); } }, 'Keep this folder'),
+      h('button', { onclick: async () => { if (await changeDataFolder()) navigate(); } }, 'Choose another folder')));
 }
 
 function setupScreen() {

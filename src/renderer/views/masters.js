@@ -34,11 +34,11 @@ const MASTER_UI = {
     ],
   },
   parts: {
-    title: 'Parts', one: 'Part',
-    columns: [['Part No', 'part_no'], ['Name', 'name'], ['Unit', 'uom'], ['HSN', 'hsn'],
+    title: 'Items', one: 'Item',
+    columns: [['Item No', 'part_no'], ['Name', 'name'], ['Unit', 'uom'], ['HSN', 'hsn'],
       ['Sale Rate', (r) => inr(r.sale_rate), 'n'], ['Purchase Rate', (r) => inr(r.purchase_rate), 'n']],
     fields: [
-      { name: 'part_no', label: 'Part No *' }, { name: 'name', label: 'Part Name *', cls: 'wide' },
+      { name: 'part_no', label: 'Item No *' }, { name: 'name', label: 'Item Name *', cls: 'wide' },
       { name: 'category', label: 'Category' }, { name: 'part_type', label: 'Type' },
       { name: 'uom', label: 'Unit *' }, { name: 'hsn', label: 'HSN Code' },
       { name: 'sale_rate', label: 'Sale Rate', type: 'number' }, { name: 'purchase_rate', label: 'Purchase Rate', type: 'number' },
@@ -55,7 +55,8 @@ async function editMaster(kind, row, onSaved) {
   const ui = MASTER_UI[kind];
   const data = row || (kind === 'parts' ? { uom: 'Nos' } : {});
   const files = kind === 'parts' ? await attachmentPanel({ title: 'Photos and files', owner: row ? { part_id: row.id } : null }) : null;
-  const body = h('div', { class: 'grid' }, ui.fields.map((f) => field(f, data[f.name])), files?.element,
+  const unit = (f) => (f.name !== 'uom' ? f : { ...f, type: 'select', options: ['', ...new Set([...UOMS, data.uom].filter(Boolean))].map((u) => [u, u || '—']) });
+  const body = h('div', { class: 'grid' }, ui.fields.map((f) => field(unit(f), data[f.name])), files?.element,
     row ? h('div', { class: 'full' }, h('button', {
       type: 'button', class: 'danger small',
       onclick: async (e) => {

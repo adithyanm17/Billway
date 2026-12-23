@@ -16,10 +16,10 @@ const MASTERS = {
     num: ['payment_terms_days', 'lead_time_days'], bool: ['active'], required: { name: 'Supplier name' },
   },
   parts: {
-    label: 'Part', unique: 'part_no',
+    label: 'Item', unique: 'part_no',
     text: ['part_no', 'name', 'description', 'category', 'part_type', 'uom', 'hsn', 'drawing_no', 'revision'],
     num: ['sale_rate', 'purchase_rate', 'safety_stock'], bool: ['track_stock', 'active'],
-    required: { part_no: 'Part number', name: 'Part name', uom: 'Unit' },
+    required: { part_no: 'Item number', name: 'Item name', uom: 'Unit' },
   },
 };
 
@@ -53,7 +53,7 @@ module.exports = (db) => {
           const old = db.prepare('SELECT uom, track_stock FROM parts WHERE id=?').get(data.id);
           const moved = db.prepare('SELECT 1 FROM stock_moves WHERE part_id=? LIMIT 1').get(data.id);
           if (moved && (old.uom !== row.uom || old.track_stock !== row.track_stock)) {
-            fail('Unit and stock tracking cannot change after the part has stock history');
+            fail('Unit and stock tracking cannot change after the item has stock history');
           }
         }
         db.prepare(`UPDATE ${kind} SET ${cols.map((c) => `${c}=?`).join(',')} WHERE id=?`)

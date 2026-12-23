@@ -24,16 +24,26 @@ td { border: 1px solid #999; padding: 2px 6px; vertical-align: top; }
 p { margin: 3px 0; white-space: pre-wrap; }
 </style></head><body>${body}</body></html>`;
 
+// The file as it may be stored: a known type, not empty and not too large.
+function checked(args) {
+  const name = path.basename(text(args.name) || '').replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-').slice(-120);
+  if (!VIEW[extension(name)]) fail('Only images, PDF, Word, Excel and CSV files can be attached');
+  const data = Buffer.from(String(args.data || ''), 'base64');
+  if (!data.length) fail(`${name} is empty`);
+  if (data.length > MAX_BYTES) fail(`${name} is larger than 10 MB`);
+  return { name, data };
+}
+
 function services(db) {
   const row = (id) => db.prepare('SELECT * FROM attachments WHERE id=?').get(id) || fail('File not found');
 
   const owner = ({ part_id, doc_id }) => {
     if (part_id) {
-      db.prepare('SELECT 1 FROM parts WHERE id=?').get(part_id) || fail('Part not found');
+      db.prepare('SELECT 1 FROM parts WHERE id=?').get(part_id) || fail('Item not found');
       return ['part_id', part_id];
     }
     const doc = db.prepare('SELECT doc_type FROM documents WHERE id=?').get(doc_id || 0) || fail('Save the document first');
-    if (!['ORDER', 'PO', 'ENQ'].includes(doc.doc_type)) fail('Files can be added to parts, enquiries, sales orders and purchase orders');
+    if (!['ORDER', 'PO', 'ENQ'].includes(doc.doc_type)) fail('Files can be added to items, enquiries, sales orders and purchase orders');
     return ['doc_id', doc_id];
   };
 
@@ -47,15 +57,20 @@ function services(db) {
 
     'attachments.add': (args) => {
       const [key, id] = owner(args);
-      const name = path.basename(text(args.name) || '').replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '-').slice(-120);
-      if (!VIEW[extension(name)]) fail('Only images, PDF, Word, Excel and CSV files can be attached');
-      const data = Buffer.from(String(args.data || ''), 'base64');
-      if (!data.length) fail(`${name} is empty`);
-      if (data.length > MAX_BYTES) fail(`${name} is larger than 10 MB`);
+      const { name, data } = checked(args);
       if (db.prepare(`SELECT COUNT(*) AS n FROM attachments WHERE ${key}=?`).get(id).n >= MAX_FILES) {
         fail(`No more than ${MAX_FILES} files can be attached here`);
       }
       db.prepare(`INSERT INTO attachments (${key},name,size,data) VALUES (?,?,?,?)`).run(id, name, data.length, data);
+      return true;
+    },
+
+    // Another file in the same place.
+    'attachments.replace': (args) => {
+      row(args.id);
+      const { name, data } = checked(args);
+      db.prepare("UPDATE attachments SET name=?, size=?, data=?, created_at=datetime('now','localtime') WHERE id=?")
+        .run(name, data.length, data, args.id);
       return true;
     },
 

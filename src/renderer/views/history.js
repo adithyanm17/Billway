@@ -8,15 +8,15 @@ const yearStart = () => {
 const historyState = { part_id: null, from: null, to: null };
 const movementState = { part_id: null, from: null, to: null, type: '' };
 
-// Type a part number (or pick from the list). Calls onPick with the part id, or null when cleared.
+// Type an item number (or pick from the list). Calls onPick with the part id, or null when cleared.
 function partBox(parts, selected, onPick, placeholder) {
   const list = h('datalist', { id: 'history-parts' }, parts.map((p) => h('option', { value: p.part_no }, p.name)));
-  const input = h('input', { list: 'history-parts', 'aria-label': 'Part', placeholder, style: 'width:260px',
+  const input = h('input', { list: 'history-parts', 'aria-label': 'Item', placeholder, style: 'width:260px',
     value: parts.find((p) => p.id === selected)?.part_no || '',
     onchange: () => {
       const code = input.value.trim().toUpperCase();
       const part = parts.find((p) => p.part_no === code);
-      if (code && !part) { toast(`Part ${code} is not in the Parts list`, 'error'); return; }
+      if (code && !part) { toast(`Item ${code} is not in the Items list`, 'error'); return; }
       onPick(part ? part.id : null);
     } });
   return [input, list];
@@ -48,11 +48,11 @@ VIEWS['purchase-history'] = async () => {
   const dates = rangeInputs(historyState, redraw);
   const data = historyState.part_id
     ? await api('purchases.history', { part_id: historyState.part_id, from: historyState.from, to: historyState.to }) : null;
-  const bar = h('div', { class: 'bar period' }, partBox(parts, historyState.part_id, (id) => { historyState.part_id = id; redraw(); }, 'Type or choose a part number'), dates);
+  const bar = h('div', { class: 'bar period' }, partBox(parts, historyState.part_id, (id) => { historyState.part_id = id; redraw(); }, 'Type or choose an item number'), dates);
 
   if (!data) {
     show(h('div', { class: 'bar' }, h('h1', null, 'Purchase History')), bar,
-      h('p', { class: 'muted' }, 'Choose a part to see when it was bought, from whom, at what rate and how much.'));
+      h('p', { class: 'muted' }, 'Choose an item to see when it was bought, from whom, at what rate and how much.'));
     return;
   }
   const { part, summary: s } = data;
@@ -96,7 +96,7 @@ VIEWS.movements = async () => {
   const holder = h('div');
   const visible = () => data.rows.filter((r) => matches(r, query));
   const amount = (v) => (v ? String(v) : '');
-  const draw = () => holder.replaceChildren(table([['Date', (r) => day(r.date)], ['Part No', 'part_no'], ['Transaction', 'type'],
+  const draw = () => holder.replaceChildren(table([['Date', (r) => day(r.date)], ['Item No', 'part_no'], ['Transaction', 'type'],
     ['Document', 'doc_no'], ['Customer / Supplier', 'party'], ['In', (r) => amount(r.in), 'n'], ['Out', (r) => amount(r.out), 'n'],
     ['Billed only', (r) => amount(r.billed), 'n'], ['Balance', (r) => (r.balance === null ? '' : `${r.balance} ${r.uom}`), 'n'], ['Remarks', 'note']],
   visible(), (r) => (r.doc_id ? editDocument(r.doc_type, { id: r.doc_id }) : null), 'No transactions in this range.'));
@@ -105,14 +105,14 @@ VIEWS.movements = async () => {
   const type = h('select', { 'aria-label': 'Transaction type', style: 'width:auto', onchange: (e) => { movementState.type = e.target.value; redraw(); } },
     MOVE_FILTERS.map(([v, t]) => h('option', { value: v }, t)));
   type.value = movementState.type;
-  const excel = excelButton('Material transactions', () => sheet('Transactions', [['Date', (r) => day(r.date)], ['Part No', 'part_no'],
-    ['Part Name', 'part_name'], ['Transaction', 'type'], ['Document', 'doc_no'], ['Customer / Supplier', 'party'], ['In', 'in'], ['Out', 'out'],
+  const excel = excelButton('Material transactions', () => sheet('Transactions', [['Date', (r) => day(r.date)], ['Item No', 'part_no'],
+    ['Item Name', 'part_name'], ['Transaction', 'type'], ['Document', 'doc_no'], ['Customer / Supplier', 'party'], ['In', 'in'], ['Out', 'out'],
     ['Billed only', 'billed'], ['Balance', 'balance'], ['UoM', 'uom'], ['Remarks', 'note']], visible()));
   const s = data.summary;
   show(h('div', { class: 'bar' }, h('h1', null, 'Material Transactions'), searchBox((q) => { query = q; draw(); }), excel),
-    h('div', { class: 'bar period' }, partBox(parts, movementState.part_id, (id) => { movementState.part_id = id; redraw(); }, 'All parts — type a part number'), dates, type),
+    h('div', { class: 'bar period' }, partBox(parts, movementState.part_id, (id) => { movementState.part_id = id; redraw(); }, 'All items — type an item number'), dates, type),
     s ? h('div', { class: 'tiles' }, tile('Opening', String(s.opening), `Before ${day(movementState.from)}`), tile('In', String(s.in)),
       tile('Out', String(s.out)), tile('Closing', String(s.closing), `On ${day(movementState.to)}`)) : [],
-    h('p', { class: 'muted' }, 'Balance is each part\'s stock after that transaction. "Billed only" rows are invoices for goods that had already left on a challan. Click a row to open its document.'),
+    h('p', { class: 'muted' }, 'Balance is each item\'s stock after that transaction. "Billed only" rows are invoices for goods that had already left on a challan. Click a row to open its document.'),
     holder);
 };

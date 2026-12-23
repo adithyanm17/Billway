@@ -184,9 +184,9 @@ test('quote revisions keep the earlier version', () => {
   assert.equal(t.doc(next.id).revision, 1);
   assert.equal(t.doc(quote.id).status, 'revised');
   assert.equal(t.doc(quote.id).lines[0].qty, 1);
-  // A prospect quote becomes an order once a customer is chosen.
+  // A prospect quote can become an order directly, or for a saved customer.
   const draft = t.api('documents.draftFrom', { type: 'ORDER', sourceId: next.id });
-  assert.throws(() => t.save(draft), /Choose a customer/);
+  assert.throws(() => t.save({ ...draft, party_name: '' }), /Choose a customer/);
   t.save({ ...draft, customer_id: t.customer });
 });
 
@@ -313,8 +313,8 @@ test('reports: profit, balance sheet, registers and ageing agree', () => {
   assert.equal(value(bs, 'Total Liabilities', 2), value(bs, 'Total Assets', 2));
   assert.equal(value(bs, 'Profit and Loss to date', 2), 200);
 
-  assert.equal(value(run('sales-register'), 'Total', 10), 590);
-  assert.equal(value(run('purchase-register'), 'Total', 10), 708);
+  assert.equal(value(run('sales-register'), 'Total', 13), 590);
+  assert.equal(value(run('purchase-register'), 'Total', 13), 708);
   assert.equal(value(run('gst-summary'), 'Net (output less input)', 5), -18);
   assert.equal(value(run('receivables'), 'Acme', 6), 590);
   assert.equal(value(run('payables'), 'Steel Supply', 6), 708);
@@ -743,7 +743,7 @@ test('purchase history of a part, and the material transaction register', () => 
   assert.equal(run('invoiced').rows.length, 1);
   assert.equal(run('scrap').rows[0].note, 'Bent');
   assert.equal(t.api('stock.transactions', { from: '2026-04-01', to: '2026-04-30' }).summary, null);
-  assert.throws(() => t.api('purchases.history', { from: '2026-04-01', to: '2026-04-30' }), /Choose a part/);
+  assert.throws(() => t.api('purchases.history', { from: '2026-04-01', to: '2026-04-30' }), /Choose an item/);
 });
 
 test('payments list only what is still owed, with everything already deducted', () => {
@@ -853,4 +853,370 @@ test('order acknowledgement shows the advance received and the balance pending',
   assert.throws(() => t.api('print.build', { kind: 'ack', id: inv.id }), /sales order/);
   t.api('documents.setMarks', { id: order.id, seal: false, signature: false });
   assert.doesNotMatch(html(), /alt="seal"/);
+});
+
+test('extra charges and a second tax are billed, posted and carried once', () => {
+  const t = setup();
+  t.opening(20);
+  const order = t.save({ doc_type: 'ORDER', customer_id: t.customer,
+    lines: [t.line(10, 100, { tax2_name: 'Cess', tax2_percent: 1 })],
+    charges: [{ description: 'Freight', amount: 100, tax_percent: 18 }, { description: 'Packing', amount: 50 }] });
+  const o = t.doc(order.id);
+  assert.deepEqual([o.subtotal, o.charges_total, o.tax_total, o.other_tax_total, o.total], [1000, 150, 198, 10, 1358]);
+  const draft = t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id });
+  assert.equal(draft.charges.length, 2);
+  const first = t.save({ ...draft, lines: [{ ...draft.lines[0], qty: 4 }] });
+  assert.deepEqual(t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id }).charges, []);
+  assert.equal(t.doc(first.id).total, 400 + 150 + 90 + 4);
+  assert.equal(t.balance('Cess (Output tax)'), -4);
+  assert.equal(t.balance('Extra Charges Recovered'), -150);
+  const bill = t.api('payments.bill', { id: first.id });
+  assert.deepEqual([bill.slabs[0].taxable, bill.slabs[0].tax, bill.slabs[0].other_tax], [400, 72, 4]);
+  const open = t.api('payments.open')[0];
+  assert.deepEqual([open.taxable, open.tax, open.charges, open.balance], [400, 94, 150, 644]);
+  const gr = t.save({ doc_type: 'GR', supplier_id: t.supplier, lines: [t.line(1, 100)], charges: [{ description: 'Freight', amount: 20 }] });
+  assert.equal(t.doc(gr.id).total, 138);
+  assert.equal(t.balance('Extra Charges on Purchases'), 20);
+  assert.throws(() => t.save({ doc_type: 'GR', supplier_id: t.supplier, lines: [t.line(1)], charges: [{ amount: 5 }] }), /Describe each extra charge/);
+  t.books();
+});
+
+test('tax list, quotation tables and notifications', () => {
+  const t = setup();
+  assert.deepEqual(t.api('settings.get').taxes.map((x) => x.rate), [0, 5, 12, 18, 28]);
+  t.api('settings.saveTaxes', { rows: [{ name: 'GST 18%', rate: 18 }, { name: 'Cess', rate: 1, type: 'other', description: 'Cess' }] });
+  assert.equal(t.api('settings.get').taxes.length, 2);
+  assert.throws(() => t.api('settings.saveTaxes', { rows: [{ name: 'A', rate: 1 }, { name: 'a', rate: 2 }] }), /twice/);
+
+  const quote = t.save({ doc_type: 'QUOTE', customer_id: t.customer, price_options: true,
+    lines: [t.line(10), t.line(100, 90, { same_item: true, remarks: 'Bulk' })], extra_tables: [{ title: 'Specs', rows: [['Size', 'M8']] }] });
+  const q = t.doc(quote.id);
+  assert.deepEqual([q.lines[1].same_item, q.lines[1].remarks, q.price_options, q.extra_tables[0].rows[0][1]], [1, 'Bulk', 1, 'M8']);
+  assert.throws(() => t.save({ doc_type: 'QUOTE', customer_id: t.customer, lines: [t.line(1)], extra_tables: [{ rows: [['1', '2', '3', '4', '5', '6']] }] }), /at most 10 rows/);
+
+  const po = t.save({ doc_type: 'PO', supplier_id: t.supplier, due_date: '2000-01-01', doc_date: '2000-01-01', lines: [t.line(1)] });
+  const due = t.api('notifications.list');
+  assert.ok(due.items.some((n) => n.doc_no === po.doc_no && n.days < 0 && n.what === 'Purchase order'));
+  t.api('documents.close', { id: po.id, closed: true });
+  assert.ok(!t.api('notifications.list').items.some((n) => n.doc_no === po.doc_no));
+});
+
+test('the printed item photo size can be set', () => {
+  const t = setup();
+  t.api('attachments.add', { part_id: t.part, name: 'a.png', data: Buffer.from('x').toString('base64') });
+  const quote = t.save({ doc_type: 'QUOTE', customer_id: t.customer, lines: [t.line(1)] });
+  const html = () => t.api('print.build', { kind: 'doc', id: quote.id }).html;
+  assert.ok(html().includes('width:20mm;height:15mm'));
+  t.api('settings.saveOptions', { photo_mm: 40 });
+  assert.ok(html().includes('width:40mm;height:30mm'));
+  assert.equal(t.api('settings.get').options.print_seal, true, 'other options stay');
+  assert.throws(() => t.api('settings.saveOptions', { photo_mm: 200 }), /Photo width/);
+  t.api('settings.saveOptions', { quote_photos: false });
+  assert.ok(!html().includes('class="photos"'));
+});
+
+test('records can be deleted for good, and the whole data erased', () => {
+  const t = setup();
+  const po = t.save({ doc_type: 'PO', supplier_id: t.supplier, lines: [t.line(5, 60)] });
+  const gr = t.save(t.api('documents.draftFrom', { type: 'GR', sourceId: po.id }));
+  assert.throws(() => t.api('documents.delete', { id: po.id }), /already used/);
+  const pay = t.api('payments.save', { doc_id: gr.id, direction: 'OUT', pay_date: DATE, mode: 'Cash', amount: 100 });
+  assert.throws(() => t.api('documents.delete', { id: gr.id }), /Cancel the payment first/);
+  t.api('payments.delete', { id: t.api('payments.list')[0].id });
+  assert.equal(t.balance('Cash'), 0);
+  t.api('documents.delete', { id: gr.id });
+  assert.equal(t.stock(), 0);
+  assert.equal(t.balance('Steel Supply'), 0);
+  t.api('documents.delete', { id: po.id });
+  assert.equal(t.api('documents.list', { type: 'PO' }).length, 0);
+
+  const enq = t.save({ doc_type: 'ENQ', customer_id: t.customer, lines: [t.line(1)] });
+  const quote = t.save(t.api('documents.draftFrom', { type: 'QUOTE', sourceId: enq.id }));
+  t.api('documents.cancel', { id: quote.id });
+  t.api('documents.delete', { id: enq.id });
+  t.api('documents.delete', { id: quote.id });
+
+  t.opening(10);
+  const inv = t.save({ doc_type: 'INVOICE', customer_id: t.customer, lines: [t.line(4)] });
+  t.api('advances.save', { direction: 'IN', party_id: t.customer, adv_date: DATE, amount: 50, mode: 'Cash' });
+  t.api('advances.delete', { id: t.api('advances.list')[0].id });
+  assert.equal(t.balance('Cash'), 0);
+  t.books();
+  assert.ok(inv.id);
+
+  assert.throws(() => t.api('data.erase', { confirm: 'yes' }), /Type ERASE/);
+  t.api('data.erase', { confirm: 'ERASE' });
+  assert.equal(t.api('masters.list', { kind: 'customers' }).length + t.api('documents.list', { type: 'INVOICE' }).length, 0);
+  assert.equal(t.api('settings.get').company.name, 'EDAC Test');
+  assert.equal(t.api('setup.status').needed, false);
+  t.api('data.erase', { confirm: 'ERASE', everything: true });
+  assert.equal(t.api('setup.status').needed, true);
+});
+
+test('a tax on the total comes before GST: 9000 + 10% = 9900, then 10% GST = 10890', () => {
+  const t = setup();
+  t.opening(100);
+  const order = t.save({ doc_type: 'ORDER', customer_id: t.customer, pre_tax_name: 'Special', pre_tax_percent: 10,
+    lines: [t.line(90, 100, { tax_percent: 10 })] });
+  const o = t.doc(order.id);
+  assert.deepEqual([o.subtotal, o.pre_tax_total, o.tax_total, o.total], [9000, 900, 990, 10890]);
+  const inv = t.save(t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id }));
+  assert.equal(t.doc(inv.id).total, 10890);
+  assert.equal(t.balance('Special (Output tax)'), -900);
+  t.books();
+  const bill = t.api('payments.bill', { id: inv.id });
+  assert.equal(bill.pre_tax_total, 900);
+  assert.ok(t.api('print.build', { kind: 'doc', id: inv.id }).html.includes('Special 10%'));
+});
+
+test('service purchase order: no items, own number, its bill moves no stock', () => {
+  const t = setup();
+  const po = t.save({ doc_type: 'PO', supplier_id: t.supplier, service: true, lines: [{ description: 'Annual maintenance', qty: 1, rate: 1000, tax_percent: 18, part_id: t.part }] });
+  assert.equal(po.doc_no, 'SPO/26-27/0001');
+  assert.equal(t.doc(po.id).lines[0].part_id, null);
+  const gr = t.save(t.api('documents.draftFrom', { type: 'GR', sourceId: po.id }));
+  assert.equal(t.stock(), 0);
+  assert.equal(t.doc(gr.id).service, 1);
+  assert.equal(t.doc(po.id).progress, 'Completed');
+  assert.ok(t.api('print.build', { kind: 'doc', id: po.id }).html.includes('SERVICE PURCHASE ORDER'));
+  t.books();
+});
+
+test('tax, TDS and party reports, and page layout', () => {
+  const t = setup();
+  t.opening(20);
+  const inv = t.save({ doc_type: 'INVOICE', customer_id: t.customer, lines: [t.line(10)] });
+  t.save({ doc_type: 'GR', supplier_id: t.supplier, lines: [t.line(5, 60)] });
+  t.api('payments.save', { doc_id: inv.id, direction: 'IN', pay_date: DATE, mode: 'UPI', amount: 500, tds: 20 });
+  const run = (key, extra) => t.api('reports.run', { key, from: '2026-04-01', to: '2027-03-31', ...extra });
+  assert.deepEqual(run('tax-report').rows[0], ['GST', 18, 1000, 180, 300, 54, 126]);
+  assert.equal(run('tax-detail').rows.length, 3);
+  assert.equal(run('tds-report').rows.at(-1).cells[4], 20);
+  assert.equal(run('received-customers').rows.at(-1).cells[7], 500);
+  assert.equal(run('received-customers', { party_id: t.outside }).rows.length, 1);
+  assert.equal(run('paid-suppliers').rows.length, 1);
+  assert.match(run('sales-register', { party_id: t.customer }).period, /Acme/);
+
+  const build = () => t.api('print.build', { kind: 'doc', id: inv.id });
+  assert.equal(build().landscape, false);
+  t.api('settings.setOrientation', { key: 'INVOICE', landscape: true });
+  assert.ok(build().html.includes('size: A4 landscape'));
+  assert.equal(t.api('auth.brand').name, 'EDAC Test');
+});
+
+test('a typed customer and unlisted items: the name is kept, and saved to Customers when asked', () => {
+  const t = setup();
+  const before = t.api('masters.list', { kind: 'customers' }).length;
+  const line = { part_no: 'NEW-1', description: '', qty: 2, rate: 50, tax_percent: 18 };
+  const quote = t.save({ doc_type: 'QUOTE', party_name: 'Walk In Traders', lines: [line] });
+  assert.equal(t.api('masters.list', { kind: 'customers' }).length, before);
+  assert.deepEqual([t.doc(quote.id).lines[0].part_no, t.doc(quote.id).lines[0].description], ['NEW-1', 'NEW-1']);
+  const order = t.save({ ...t.api('documents.draftFrom', { type: 'ORDER', sourceId: quote.id }), save_party: true });
+  assert.equal(t.doc(order.id).lines[0].part_no, 'NEW-1');
+  assert.ok(t.doc(order.id).customer_id);
+  const invoice = t.save(t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id }));
+  assert.equal(t.doc(invoice.id).total, 118);
+  const direct = t.save({ doc_type: 'INVOICE', party_name: 'walk in traders', lines: [{ description: 'Labour', qty: 1, rate: 100 }] });
+  assert.equal(t.doc(direct.id).customer_id, t.doc(order.id).customer_id);
+  assert.equal(t.api('masters.list', { kind: 'customers' }).length, before + 1);
+  assert.throws(() => t.save({ doc_type: 'PO', lines: [line] }), /Choose a supplier or type a name/);
+  t.books();
+});
+
+test('the shown next number is the one saved, and looking or deleting never reuses one', () => {
+  const t = setup();
+  const next = () => t.api('numbering.next', { series: 'QUOTE', doc_type: 'QUOTE', doc_date: DATE });
+  const make = () => t.save({ doc_type: 'QUOTE', party_name: 'X', lines: [t.line(1)] });
+  assert.equal(next(), next());
+  const shown = next();
+  const first = make();
+  assert.equal(first.doc_no, shown);
+  const second = make();
+  t.api('documents.delete', { id: second.id });
+  assert.equal(next(), 'QT/26-27/0003');
+  assert.equal(make().doc_no, 'QT/26-27/0003');
+});
+
+test('a document in use can be edited and stays linked', () => {
+  const t = setup();
+  t.opening(20);
+  const order = t.save({ doc_type: 'ORDER', customer_id: t.customer, lines: [t.line(5)] });
+  const draft = t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id });
+  const inv = t.save({ ...draft, lines: [{ ...draft.lines[0], qty: 3 }] });
+  const edit = (id, extra) => t.save({ ...t.doc(id), id, ...extra });
+  const [line] = t.doc(order.id).lines;
+
+  edit(order.id, { lines: [{ ...line, qty: 8, rate: 120 }, t.line(1)] });
+  assert.equal(t.doc(order.id).lines[0].id, line.id);
+  assert.equal(t.doc(order.id).lines.length, 2);
+  assert.equal(t.doc(inv.id).lines[0].source_line_id, line.id);
+  assert.equal(t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id }).lines[0].qty, 5);
+
+  assert.throws(() => edit(order.id, { lines: [{ ...line, qty: 2 }] }), /quantity cannot be less/);
+  assert.throws(() => edit(order.id, { lines: [t.line(9)] }), /cannot be removed/);
+  assert.throws(() => edit(order.id, { customer_id: t.outside, party_name: 'Bangalore Co' }), /customer cannot be changed/);
+
+  // A paid invoice can be corrected too; the books follow it.
+  t.api('payments.save', { doc_id: inv.id, direction: 'IN', pay_date: DATE, amount: 100, mode: 'Cash' });
+  edit(inv.id, { lines: [{ ...t.doc(inv.id).lines[0], qty: 4 }] });
+  assert.equal(t.doc(inv.id).balance, 472 - 100);
+  assert.equal(t.stock(), 16);
+  t.books();
+});
+
+test('editing a returnable challan keeps what has come back', () => {
+  const t = setup();
+  t.opening(10);
+  const dc = t.save({ doc_type: 'SDC', supplier_id: t.supplier, returnable: true, lines: [t.line(6)] });
+  t.api('documents.returnGoods', { id: dc.id, return_date: DATE, lines: [{ line_id: t.doc(dc.id).lines[0].id, qty: 2 }] });
+  t.save({ ...t.doc(dc.id), id: dc.id, lines: [{ ...t.doc(dc.id).lines[0], qty: 7 }] });
+  assert.equal(t.stock(), 5);
+  assert.equal(t.doc(dc.id).lines[0].returned, 2);
+});
+
+test('payments, advances, journals and scrap can be edited', () => {
+  const t = setup();
+  t.opening(10);
+  const inv = t.save({ doc_type: 'INVOICE', customer_id: t.customer, lines: [t.line(1)] });
+  const pay = { doc_id: inv.id, direction: 'IN', pay_date: DATE, amount: 118, mode: 'Cash' };
+  const paid = t.api('payments.save', pay);
+  const again = t.api('payments.save', { ...pay, id: paid.id, amount: 50 });
+  assert.equal(again.pay_no, paid.pay_no);
+  assert.equal(t.doc(inv.id).balance, 68);
+  assert.throws(() => t.api('payments.save', { ...pay, id: paid.id, amount: 500 }), /is due/);
+  assert.equal(t.doc(inv.id).balance, 68);
+
+  const adv = { direction: 'IN', party_id: t.customer, adv_date: DATE, amount: 200, mode: 'Cash' };
+  const made = t.api('advances.save', adv);
+  t.api('advances.save', { ...adv, id: made.id, amount: 300 });
+  assert.equal(t.api('advances.list')[0].unused, 300);
+  t.api('advances.adjust', { id: made.id, doc_id: inv.id, amount: 60, use_date: DATE });
+  assert.throws(() => t.api('advances.save', { ...adv, id: made.id, amount: 10 }), /already adjusted/);
+
+  const ledgers = t.api('ledger.list');
+  const id = (name) => ledgers.find((l) => l.name === name).id;
+  const entries = (v) => [{ ledger_id: id('Cash'), dr: v }, { ledger_id: id('Bank'), cr: v }];
+  t.api('ledger.journal', { voucher_date: DATE, entries: entries(10) });
+  const [journal] = t.api('ledger.vouchers').filter((v) => v.source_type === 'MANUAL');
+  t.api('ledger.journal', { id: journal.id, voucher_date: DATE, entries: entries(25) });
+  const after = t.api('ledger.vouchers').filter((v) => v.source_type === 'MANUAL');
+  assert.deepEqual(after.map((v) => [v.voucher_no, v.amount]), [[journal.voucher_no, 25]]);
+
+  t.api('stock.scrap', { part_id: t.part, qty: 2, reason: 'Bent', scrap_date: DATE });
+  t.api('stock.scrap', { id: t.api('stock.scrapList')[0].id, part_id: t.part, qty: 3, reason: 'Bent', scrap_date: DATE });
+  assert.equal(t.stock(), 6);
+  t.books();
+});
+
+test('quotation prints no HSN, and payment terms in words below delivery terms', () => {
+  const t = setup();
+  const quote = t.save({ doc_type: 'QUOTE', customer_id: t.customer, delivery_terms: 'Ex works', payment_terms_days: 30, lines: [t.line(1)] });
+  const print = (id) => t.api('print.build', { kind: 'doc', id }).html;
+  const html = print(quote.id);
+  assert.ok(!html.includes('<th>HSN</th>'));
+  assert.ok(html.indexOf('Delivery Terms') < html.indexOf('Payment Terms'));
+  assert.match(html, /Thirty days/);
+  const typed = t.save({ ...t.doc(quote.id), id: quote.id, payment_terms: 'Half in advance' });
+  assert.match(print(typed.id), /Half in advance/);
+  const order = t.save(t.api('documents.draftFrom', { type: 'ORDER', sourceId: quote.id }));
+  assert.equal(t.doc(order.id).payment_terms, 'Half in advance');
+  assert.equal(t.doc(order.id).lines[0].hsn, t.doc(quote.id).lines[0].hsn);
+});
+
+test('a typed name is added to the masters only when asked, and accounts work either way', () => {
+  const t = setup();
+  const names = (kind) => t.api('masters.list', { kind }).map((p) => p.name);
+  const line = { description: 'Labour', qty: 1, rate: 100 };
+  const order = t.save({ doc_type: 'ORDER', party_name: 'Passing Trade', referred_by: 'Ravi', lines: [line] });
+  assert.ok(!names('customers').includes('Passing Trade'));
+
+  const inv = t.save(t.api('documents.draftFrom', { type: 'INVOICE', sourceId: order.id }));
+  assert.equal(t.doc(inv.id).referred_by, 'Ravi');
+  t.api('payments.save', { doc_id: inv.id, direction: 'IN', pay_date: DATE, amount: 40, mode: 'Cash' });
+  assert.equal(t.balance('Passing Trade (unsaved customer)'), 60);
+  assert.ok(!t.api('print.build', { kind: 'doc', id: inv.id }).html.includes('Ravi'));
+
+  const gr = t.save({ doc_type: 'GR', party_name: 'Roadside Vendor', lines: [line] });
+  assert.equal(t.balance('Roadside Vendor (unsaved supplier)'), -100);
+  t.api('payments.save', { doc_id: gr.id, direction: 'OUT', pay_date: DATE, amount: 100, mode: 'Cash' });
+  assert.equal(t.balance('Roadside Vendor (unsaved supplier)'), 0);
+
+  t.save({ doc_type: 'PO', party_name: 'Kept Vendor', save_party: true, lines: [line] });
+  t.save({ doc_type: 'QUOTE', party_name: 'Kept Buyer', save_party: true, lines: [line] });
+  assert.ok(names('suppliers').includes('Kept Vendor') && names('customers').includes('Kept Buyer'));
+  t.books();
+});
+
+test('"Referred by" goes from enquiry to quotation, order and challan invoice', () => {
+  const t = setup();
+  t.opening(10);
+  const enq = t.save({ doc_type: 'ENQ', customer_id: t.customer, referred_by: 'Ravi', lines: [{ part_id: t.part, qty: 2 }] });
+  const next = (type, from) => t.save(t.api('documents.draftFrom', { type, sourceId: from.id }));
+  const quote = next('QUOTE', enq);
+  const order = next('ORDER', quote);
+  const inv = next('INVOICE', next('DC', order));
+  [quote, order, inv].forEach((d) => assert.equal(t.doc(d.id).referred_by, 'Ravi'));
+});
+
+test('tax lines on a payment add up to its TDS and print on the receipt', () => {
+  const t = setup();
+  t.opening(10);
+  const inv = t.save({ doc_type: 'INVOICE', customer_id: t.customer, lines: [t.line(10)] });
+  const deductions = [{ name: 'TDS', rate: 2, base: 1000, amount: 20 }, { name: 'GST TDS', rate: 2, base: 1000, amount: 20 }];
+  const paid = t.api('payments.save', { doc_id: inv.id, direction: 'IN', pay_date: DATE, amount: 1140, mode: 'Cash', tds: 0, deductions });
+  assert.equal(t.doc(inv.id).balance, 0);
+  assert.equal(t.balance('TDS Receivable'), 40);
+  assert.match(t.api('print.build', { kind: 'payment', id: paid.id }).html, /GST TDS @ 2% on 1,000.00/);
+  t.books();
+});
+
+test('a backup holds the attached files, pictures, logos and theme; a file can be replaced', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { exportBackup, extractBackup } = require('../src/services/backup');
+  const t = setup();
+  const png = `data:image/png;base64,${Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]).toString('base64')}`;
+  ['logo', 'seal', 'signature'].forEach((key) => t.api('settings.saveImage', { key, dataUrl: png }));
+  t.api('settings.saveLogos', { enabled: true, list: [{ data: png, position: 'right' }] });
+  t.api('settings.saveTheme', { theme: 'dark' });
+  const po = t.save({ doc_type: 'PO', supplier_id: t.supplier, lines: [t.line(1)] });
+  const b64 = (v) => Buffer.from(v).toString('base64');
+  t.api('attachments.add', { part_id: t.part, name: 'drawing.pdf', data: b64('drawing') });
+  t.api('attachments.add', { doc_id: po.id, name: 'quote.pdf', data: b64('first') });
+  const [file] = t.api('attachments.list', { doc_id: po.id });
+  t.api('attachments.replace', { id: file.id, name: 'revised.csv', data: b64('second') });
+  assert.deepEqual(t.api('attachments.list', { doc_id: po.id }).map((f) => [f.id, f.name, f.size]), [[file.id, 'revised.csv', 6]]);
+  assert.throws(() => t.api('attachments.replace', { id: file.id, name: 'x.exe', data: b64('x') }), /can be attached/);
+
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bw-backup-'));
+  fs.writeFileSync(path.join(dir, 'b.zip'), exportBackup(t.app.db, dir));
+  extractBackup(path.join(dir, 'b.zip'), path.join(dir, 'restored.db'));
+  const copy = createApi(path.join(dir, 'restored.db'));
+  const settings = copy.call('settings.get');
+  assert.deepEqual([settings.images.logo, settings.images.seal, settings.images.signature, settings.logos.list[0].data, settings.theme], [png, png, png, png, 'dark']);
+  assert.equal(copy.call('attachments.file', { id: file.id }).data.toString(), 'second');
+  assert.equal(copy.call('attachments.list', { part_id: t.part }).length, 1);
+  copy.db.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the data folder is remembered, copied into, and never overwritten', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const location = require('../src/services/location');
+  const t = setup();
+  const appDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bw-place-'));
+  const folder = path.join(appDir, 'chosen');
+  assert.deepEqual(location.readLocation(appDir), { folder: appDir, chosen: false });
+  const file = location.prepareFolder(t.app.db, folder, false);
+  location.writeLocation(appDir, folder);
+  assert.deepEqual(location.readLocation(appDir), { folder, chosen: true });
+  const copy = createApi(file);
+  assert.equal(copy.call('masters.list', { kind: 'customers' }).length, 2);
+  copy.close();
+  assert.throws(() => location.prepareFolder(t.app.db, folder, false), /already holds/);
+  assert.equal(location.prepareFolder(t.app.db, folder, true), file);
+  assert.match(location.setAside(folder), /before-move/);
+  assert.ok(!location.hasData(folder));
+  fs.rmSync(appDir, { recursive: true, force: true });
 });

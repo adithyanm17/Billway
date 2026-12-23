@@ -12,11 +12,35 @@ function h(tag, attrs, ...children) {
     else if (k === 'value' || k === 'checked' || k === 'disabled') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   });
+  if (tag === 'input' && el.type === 'number') numberBox(el);
   children.flat(Infinity).forEach((c) => {
     if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
   });
   return el;
 }
+
+// A number box is plain text, so it has no spin buttons and the wheel or arrow keys cannot change it.
+const WHOLE_NUMBERS = ['payment_terms_days', 'lead_time_days', 'notify_days', 'padding', 'next_no'];
+function numberBox(el) {
+  const whole = WHOLE_NUMBERS.includes(el.name) || el.hasAttribute('min');
+  el.type = 'text';
+  el.inputMode = whole ? 'numeric' : 'decimal';
+  el.dataset.numeric = whole ? 'whole' : 'decimal';
+}
+const cleanNumber = (value, whole) => {
+  const [first, ...rest] = value.replace(whole ? /\D/g : /[^\d.]/g, '').split('.');
+  return rest.length ? `${first}.${rest.join('')}` : first;
+};
+// Capture phase: the value is already clean when the screen's own handlers read it.
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el.dataset?.numeric) return;
+  const clean = cleanNumber(el.value, el.dataset.numeric === 'whole');
+  if (clean === el.value) return;
+  const at = Math.max(0, el.selectionStart - (el.value.length - clean.length));
+  el.value = clean;
+  el.setSelectionRange(at, at);
+}, true);
 
 let toastTimer;
 function toast(message, type = 'ok') {
@@ -122,6 +146,31 @@ function modal(title, body, onSave, saveLabel = 'Save') {
 }
 
 // Ask before doing something that cannot be undone from the screen.
+// A button that asks for a file and hands it on, for putting another in place of one already there.
+function replaceButton(label, accept, onFile) {
+  const input = h('input', { type: 'file', accept, hidden: true, 'aria-label': label, onchange: async () => {
+    const [file] = input.files;
+    input.value = '';
+    if (file) await onFile(file);
+  } });
+  return [h('button', { type: 'button', class: 'small', onclick: () => input.click() }, 'Replace'), input];
+}
+
+// The units an item can be counted in.
+const UOMS = ['Nos', 'Pcs', 'Set', 'Pair', 'Kg', 'g', 'Ton', 'L', 'ml', 'm', 'cm', 'mm', 'Ft', 'Sqm', 'Sqft', 'Cum',
+  'Box', 'Pack', 'Roll', 'Sheet', 'Bundle', 'Drum', 'Can', 'Hr', 'Day', 'Job', 'Lot'];
+// A unit saved before the list existed stays choosable.
+function setUom(select, value) {
+  const found = [...select.options].find((o) => o.value.toLowerCase() === String(value || '').toLowerCase());
+  if (!found && value) select.append(h('option', { value }, value));
+  select.value = found ? found.value : value || '';
+}
+const uomSelect = (value, attrs) => {
+  const select = h('select', attrs, h('option', { value: '' }, '—'), UOMS.map((u) => h('option', { value: u }, u)));
+  setUom(select, value);
+  return select;
+};
+
 const confirmAction = (message, label = 'Yes') => new Promise((resolve) => {
   const dlg = modal('Please confirm', h('p', null, message), async () => resolve(true), label);
   dlg.addEventListener('close', () => resolve(false));
@@ -154,13 +203,18 @@ async function markBoxes(args, onChange) {
 }
 
 async function preview(args) {
-  const { html } = await api('print.build', args);
+  const { html, key, landscape } = await api('print.build', args);
   const frame = h('iframe', { sandbox: '', srcdoc: html, title: 'Document' });
   const marks = await markBoxes(args, async () => { frame.srcdoc = (await api('print.build', args)).html; });
   const dlg = h('dialog', { class: 'preview' });
+  const layout = key ? h('select', { 'aria-label': 'Page layout', style: 'width:auto', onchange: async () => {
+    await api('settings.setOrientation', { key, landscape: layout.value === 'landscape' });
+    frame.srcdoc = (await api('print.build', args)).html;
+  } }, h('option', { value: 'portrait' }, 'Portrait'), h('option', { value: 'landscape' }, 'Landscape')) : null;
+  if (layout) layout.value = landscape ? 'landscape' : 'portrait';
   const close = () => { dlg.close(); dlg.remove(); };
   dlg.append(
-    h('div', { class: 'bar' }, h('h1', null, 'Print preview'), marks,
+    h('div', { class: 'bar' }, h('h1', null, 'Print preview'), layout, marks,
       h('button', { class: 'primary', onclick: () => api('native.print', args) }, 'Print'),
       h('button', { onclick: async () => { const file = await api('native.pdf', args); if (file) toast(`Saved ${file}`); } }, 'Save as PDF'),
       h('button', { onclick: close }, 'Close')),
@@ -177,7 +231,29 @@ const badge = (text) => {
 };
 
 const VIEWS = {};
+// A new screen glides in, piece by piece. Redrawing the same screen does not.
+let shownTitle;
+// About the screen on show: how to open it again, and whether anything has been typed into it.
+let onShow = {};
+['input', 'change'].forEach((type) => $main.addEventListener(type, () => { onShow.dirty = true; }));
+$main.addEventListener('click', (e) => { if (e.target.closest('fieldset button')) onShow.dirty = true; });
+
 function show(...nodes) {
+  onShow = {};
   $main.replaceChildren(...nodes.flat());
   $main.scrollTop = 0;
+  const title = $main.querySelector('h1, h3')?.textContent;
+  if (title === shownTitle || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  shownTitle = title;
+  [...$main.children].forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
+    { duration: 320, delay: Math.min(i, 6) * 45, easing: 'cubic-bezier(.2, .8, .3, 1)', fill: 'backwards' }));
 }
+
+// A permanent delete, asked about first. The click does not also open the row.
+const deleteButton = (what, method, id, done, cls = 'small danger') => h('button', { type: 'button', class: cls, onclick: async (e) => {
+  e.stopPropagation();
+  if (!(await confirmAction(`Delete ${what} permanently? It cannot be brought back.`, 'Delete'))) return;
+  await api(method, { id });
+  toast(`${what} deleted`);
+  done();
+} }, 'Delete');

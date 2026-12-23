@@ -54,7 +54,7 @@ function services(db) {
   // Value of one order line not yet invoiced, with tax.
   const unbilled = (l) => {
     const left = qty(Math.max(0, l.qty - invoiced(db, l.id)));
-    return left * l.rate * (1 - l.discount_pct / 100) * (1 + l.tax_percent / 100);
+    return left * l.rate * (1 - l.discount_pct / 100) * (1 + (l.tax_percent + l.tax2_percent) / 100);
   };
 
   return {
@@ -135,7 +135,7 @@ function services(db) {
         orders: { count: within(orders, range.from, range.to).length, value: sum(within(orders, range.from, range.to), (d) => d.total) },
         to_invoice: {
           count: open.length,
-          value: money(open.reduce((s, o) => s + all('SELECT * FROM doc_lines WHERE doc_id=?', o.id).reduce((t, l) => t + unbilled(l), 0), 0)),
+          value: money(open.reduce((s, o) => s + all('SELECT * FROM doc_lines WHERE doc_id=?', o.id).reduce((t, l) => t + unbilled(l) * (1 + (o.pre_tax_percent || 0) / 100), 0), 0)),
         },
         pending_pos: active('PO').filter((p) => progress(db, p) === 'Pending').length,
         returnable: { count: out.length, overdue: out.filter((d) => d.due_date && d.due_date < now).length },

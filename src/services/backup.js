@@ -62,4 +62,4 @@ function replaceDatabase(incoming, live) {
   fs.renameSync(incoming, live);
 }
 
-module.exports = { exportBackup, extractBackup, replaceDatabase };
+module.exports = { exportBackup, extractBackup, replaceDatabase, assertBillingDatabase };

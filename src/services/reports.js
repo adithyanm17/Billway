@@ -11,8 +11,13 @@ const REPORTS = [
   ['trial-balance', 'Trial Balance', 'asOn'],
   ['cash-bank', 'Cash and Bank Book', 'range'],
   ['day-book', 'Day Book', 'range'],
-  ['sales-register', 'Sales Register', 'range'],
-  ['purchase-register', 'Purchase Register', 'range'],
+  ['sales-register', 'Sales Register', 'range', 'customer'],
+  ['purchase-register', 'Purchase Register', 'range', 'supplier'],
+  ['received-customers', 'Received from Customers', 'range', 'customer'],
+  ['paid-suppliers', 'Paid to Suppliers', 'range', 'supplier'],
+  ['tax-report', 'Tax Report', 'range'],
+  ['tax-detail', 'Tax Details by Document', 'range'],
+  ['tds-report', 'TDS Report', 'range'],
   ['gst-summary', 'GST Summary', 'range'],
   ['hsn-summary', 'HSN Summary of Sales', 'range'],
   ['sales-by-customer', 'Sales by Customer', 'range'],
@@ -87,26 +92,78 @@ module.exports = (db) => {
   }
 
   // Invoices and notes (or receipts and supplier notes) with their tax split; returns are negative.
-  function register(types, from, to) {
+  function register(types, from, to, party) {
     return all(`SELECT * FROM documents WHERE doc_type IN (${types.map(() => '?').join(',')}) AND status='active'
-      AND doc_date BETWEEN ? AND ? ORDER BY doc_date, id`, ...types, from, to).map((d) => {
+      AND doc_date BETWEEN ? AND ? ORDER BY doc_date, id`, ...types, from, to)
+      .filter((d) => !party || d.customer_id === party || d.supplier_id === party).map((d) => {
       const sign = d.doc_type === 'CN' || d.doc_type === 'SDN' ? -1 : 1;
+      // Charges that carry GST count as taxable value; the others are shown apart.
+      const charges = JSON.parse(d.charges || '[]');
+      const untaxed = money(charges.filter((c) => !c.tax_percent).reduce((s, c) => s + c.amount, 0));
       const igst = d.inter_state ? d.tax_total : 0;
       const cgst = d.inter_state ? 0 : money(d.tax_total / 2);
       const sgst = d.inter_state ? 0 : money(d.tax_total - cgst);
-      return { ...d, sign, taxable: sign * d.subtotal, cgst: sign * cgst, sgst: sign * sgst, igst: sign * igst,
+      return { ...d, sign, taxable: sign * money(d.subtotal + d.charges_total - untaxed), cgst: sign * cgst, sgst: sign * sgst, igst: sign * igst,
+        before: sign * d.pre_tax_total, other: sign * d.other_tax_total, untaxed: sign * untaxed,
         round: sign * d.round_off, value: sign * d.total };
     });
   }
 
+  // Money taken from customers (IN) or paid to suppliers (OUT): bills, advances, and refunds as negatives.
+  function money_(direction, from, to, party) {
+    const side = direction === 'IN' ? 'customer_id' : 'supplier_id';
+    const sign = (d) => (d === direction ? 1 : -1);
+    // A bill on an unsaved name has no record id, so bills are told apart by their type.
+    const mine = (r) => (r.doc_type ? (r.doc_type === 'INVOICE') === (direction === 'IN') : !!r[side]) && (!party || r[side] === party);
+    const bills = all(`SELECT p.*, d.doc_no, d.doc_type, d.party_name, d.customer_id, d.supplier_id FROM payments p JOIN documents d ON d.id=p.doc_id
+      WHERE p.status='active' AND p.pay_date BETWEEN ? AND ?`, from, to).filter(mine)
+      .map((p) => [p.pay_date, p.pay_no, p.party_name, p.doc_no, p.mode, p.txn_ref || '', p.remarks || '', sign(p.direction) * p.amount,
+        sign(p.direction) * p.tds, sign(p.direction) * p.other_deduction]);
+    const advances = all("SELECT * FROM advances WHERE status='active' AND adv_date BETWEEN ? AND ?", from, to).filter(mine)
+      .map((a) => [a.adv_date, a.adv_no, a.party_name, 'Advance', a.mode, a.txn_ref || '', a.remarks || '', a.amount, a.tds, 0]);
+    const refunds = all(`SELECT u.*, a.adv_no, a.party_name, a.customer_id, a.supplier_id FROM advance_uses u JOIN advances a ON a.id=u.advance_id
+      WHERE u.status='active' AND u.kind='refund' AND u.use_date BETWEEN ? AND ?`, from, to).filter(mine)
+      .map((u) => [u.use_date, `${u.adv_no}-R${u.id}`, u.party_name, 'Advance refund', u.mode, u.txn_ref || '', '', -u.amount, 0, 0]);
+    const rows = [...bills, ...advances, ...refunds].sort((a, b) => a[0].localeCompare(b[0])).map((r) => [day(r[0]), ...r.slice(1)]);
+    return { columns: [col('Date'), col('Number'), col(direction === 'IN' ? 'Customer' : 'Supplier'), col('Against'), col('Mode'),
+      col('Transaction ID'), col('Note'), col(direction === 'IN' ? 'Received' : 'Paid', true), col('TDS', true), col('Other Deductions', true)],
+    rows: [...rows, bold('Total', '', '', '', '', '', '', sum(rows, 7), sum(rows, 8), sum(rows, 9))] };
+  }
+
+  // Every tax amount on sales and purchase documents, one entry per document, tax and rate.
+  function taxLines(from, to) {
+    const out = [];
+    register(['INVOICE', 'CN', 'DN', 'GR', 'SDN'], from, to).forEach((d) => {
+      const side = ['GR', 'SDN'].includes(d.doc_type) ? 'in' : 'out';
+      const found = new Map();
+      const put = (tax, rate, value, amount) => {
+        if (!amount && !rate) return;
+        const key = `${tax}|${rate}`;
+        const t = found.get(key) || { doc: d, side, tax, rate, value: 0, amount: 0 };
+        t.value = money(t.value + d.sign * value);
+        t.amount = money(t.amount + d.sign * amount);
+        found.set(key, t);
+      };
+      const raised = 1 + (d.pre_tax_percent || 0) / 100;
+      all('SELECT * FROM doc_lines WHERE doc_id=?', d.id).forEach((l) => {
+        put('GST', l.tax_percent, money(l.taxable * raised), l.tax_amount);
+        if (l.tax2_name) put(l.tax2_name, l.tax2_percent, money(l.taxable * raised), l.tax2_amount);
+      });
+      JSON.parse(d.charges || '[]').forEach((c) => put('GST', c.tax_percent, money(c.amount * raised), c.tax_amount));
+      if (d.pre_tax_name) put(d.pre_tax_name, d.pre_tax_percent, money(d.subtotal + d.charges_total), d.pre_tax_total);
+      out.push(...found.values());
+    });
+    return out;
+  }
+
   const TYPE_NAME = { INVOICE: 'Invoice', CN: 'Credit Note', DN: 'Debit Note', GR: 'Goods Receipt', SDN: 'Debit Note' };
-  function registerReport(types, party, from, to) {
-    const rows = register(types, from, to).map((d) => [day(d.doc_date), TYPE_NAME[d.doc_type], d.doc_no, d.party_name,
-      d.party_gstin || '', d.taxable, d.cgst, d.sgst, d.igst, d.round, d.value]);
+  function registerReport(types, party, from, to, only) {
+    const rows = register(types, from, to, only).map((d) => [day(d.doc_date), TYPE_NAME[d.doc_type], d.doc_no, d.party_name,
+      d.party_gstin || '', d.taxable, d.before, d.cgst, d.sgst, d.igst, d.other, d.untaxed, d.round, d.value]);
     return {
-      columns: [col('Date'), col('Type'), col('Number'), col(party), col('GSTIN'), col('Taxable', true), col('CGST', true),
-        col('SGST', true), col('IGST', true), col('Round Off', true), col('Total', true)],
-      rows: [...rows, bold('Total', '', '', '', '', ...[5, 6, 7, 8, 9, 10].map((i) => sum(rows, i)))],
+      columns: [col('Date'), col('Type'), col('Number'), col(party), col('GSTIN'), col('Taxable', true), col('Tax Before GST', true), col('CGST', true),
+        col('SGST', true), col('IGST', true), col('Other Tax', true), col('Untaxed Charges', true), col('Round Off', true), col('Total', true)],
+      rows: [...rows, bold('Total', '', '', '', '', ...[5, 6, 7, 8, 9, 10, 11, 12, 13].map((i) => sum(rows, i)))],
     };
   }
 
@@ -161,7 +218,7 @@ module.exports = (db) => {
       });
     });
     return {
-      columns: [col('Status'), col('Number'), col('Date'), col(type === 'ORDER' ? 'Customer' : 'Supplier'), col('Part No'),
+      columns: [col('Status'), col('Number'), col('Date'), col(type === 'ORDER' ? 'Customer' : 'Supplier'), col('Item No'),
         col('Description'), count('Ordered'), count(done), count('Pending'), col('Rate', true), col('Pending Value', true)],
       rows: [...rows, bold('Total', '', '', '', '', '', '', '', '', '', sum(rows, 10))],
       note: 'Pending value is before tax and discount.',
@@ -191,7 +248,7 @@ module.exports = (db) => {
       }
     });
     return {
-      columns: [col('Date'), col('GR No'), col('Supplier'), col('PO No'), col('Part No'), col('Description'), count('Ordered'),
+      columns: [col('Date'), col('GR No'), col('Supplier'), col('PO No'), col('Item No'), col('Description'), count('Ordered'),
         count('Received'), count('Excess Qty'), col('Rate', true), col('Excess Value', true), col('Reason')],
       rows: [...rows, bold('Total', '', '', '', '', '', '', '', '', '', sum(rows, 10), '')],
       note: 'Receipts entered without any purchase order are normal entries and are not listed.',
@@ -213,14 +270,14 @@ module.exports = (db) => {
             state === 'Pending' ? qty(l.qty - back) : 0]);
         });
       });
-      return { columns: [col('Status'), col('Challan No'), col('Date'), col('Sent To'), col('Expected Back'), col('Part No'), col('Description'),
+      return { columns: [col('Status'), col('Challan No'), col('Date'), col('Sent To'), col('Expected Back'), col('Item No'), col('Description'),
         count('Sent'), count('Returned'), count('Pending')], rows };
     },
     'scrap-register': (from, to) => {
       const rows = all(`SELECT s.*, p.part_no, p.name, p.uom FROM scrap s JOIN parts p ON p.id=s.part_id
         WHERE s.status='active' AND s.scrap_date BETWEEN ? AND ? ORDER BY s.scrap_date, s.id`, from, to)
         .map((s) => [day(s.scrap_date), s.part_no, s.name, s.qty, s.uom, s.unit_cost, money(s.qty * s.unit_cost), s.reason]);
-      return { columns: [col('Date'), col('Part No'), col('Name'), count('Qty'), col('UoM'), col('Cost', true), col('Value', true), col('Reason')],
+      return { columns: [col('Date'), col('Item No'), col('Name'), count('Qty'), col('UoM'), col('Cost', true), col('Value', true), col('Reason')],
         rows: [...rows, bold('Total', '', '', '', '', '', sum(rows, 6), '')] };
     },
     'profit-loss': (from, to) => {
@@ -301,8 +358,40 @@ module.exports = (db) => {
         rows: [...rows, bold('Total', '', '', '', sum(rows, 4), sum(rows, 5))] };
     },
 
-    'sales-register': (from, to) => registerReport(['INVOICE', 'CN', 'DN'], 'Customer', from, to),
-    'purchase-register': (from, to) => registerReport(['GR', 'SDN'], 'Supplier', from, to),
+    'sales-register': (from, to, status, party) => registerReport(['INVOICE', 'CN', 'DN'], 'Customer', from, to, party),
+    'purchase-register': (from, to, status, party) => registerReport(['GR', 'SDN'], 'Supplier', from, to, party),
+    'received-customers': (from, to, status, party) => money_('IN', from, to, party),
+    'paid-suppliers': (from, to, status, party) => money_('OUT', from, to, party),
+
+    // Tax by tax and rate: what was charged on sales against what was paid on purchases.
+    'tax-report': (from, to) => {
+      const groups = new Map();
+      taxLines(from, to).forEach((t) => {
+        const key = `${t.tax}|${t.rate}`;
+        const g = groups.get(key) || { tax: t.tax, rate: t.rate, sv: 0, st: 0, pv: 0, pt: 0 };
+        if (t.side === 'out') { g.sv = money(g.sv + t.value); g.st = money(g.st + t.amount); } else { g.pv = money(g.pv + t.value); g.pt = money(g.pt + t.amount); }
+        groups.set(key, g);
+      });
+      const rows = [...groups.values()].sort((a, b) => a.tax.localeCompare(b.tax) || a.rate - b.rate)
+        .map((g) => [g.tax, g.rate, g.sv, g.st, g.pv, g.pt, money(g.st - g.pt)]);
+      return { columns: [col('Tax'), count('Rate %'), col('Sales Value', true), col('Tax on Sales', true), col('Purchase Value', true),
+        col('Tax on Purchases', true), col('Net Payable', true)],
+      rows: [...rows, bold('Total', '', '', sum(rows, 3), '', sum(rows, 5), sum(rows, 6))], note: 'Returns are deducted. A negative net is tax to your credit.' };
+    },
+
+    'tax-detail': (from, to) => {
+      const rows = taxLines(from, to).map((t) => [day(t.doc.doc_date), TYPE_NAME[t.doc.doc_type], t.doc.doc_no, t.doc.party_name,
+        t.side === 'out' ? 'Sales' : 'Purchase', t.tax, t.rate, t.value, t.amount]);
+      return { columns: [col('Date'), col('Type'), col('Number'), col('Party'), col('On'), col('Tax'), count('Rate %'), col('Value', true), col('Tax Amount', true)],
+        rows: [...rows, bold('Total', '', '', '', '', '', '', '', sum(rows, 8))] };
+    },
+
+    'tds-report': (from, to) => {
+      const list = (direction) => money_(direction, from, to).rows.filter((r) => !r.cells && r[8])
+        .map((r) => [r[0], r[1], r[2], direction === 'IN' ? 'Deducted by customer' : 'Deducted from supplier', r[8]]);
+      const rows = [...list('IN'), ...list('OUT')];
+      return { columns: [col('Date'), col('Number'), col('Party'), col('TDS'), col('Amount', true)], rows: [...rows, bold('Total', '', '', '', sum(rows, 4))] };
+    },
 
     'gst-summary': (from, to) => {
       const line = (name, list) => [name, ...['taxable', 'cgst', 'sgst', 'igst'].map((k) => money(list.reduce((s, d) => s + d[k], 0)))];
@@ -330,7 +419,7 @@ module.exports = (db) => {
     },
 
     'sales-by-customer': (from, to) => {
-      const rows = grouped(register(['INVOICE', 'CN', 'DN'], from, to), (d) => d.customer_id,
+      const rows = grouped(register(['INVOICE', 'CN', 'DN'], from, to), (d) => d.customer_id ?? d.party_name,
         (d) => [d.party_name, 0, 0, 0],
         (r, d) => { r[1] += d.doc_type === 'INVOICE' ? 1 : 0; r[2] = money(r[2] + d.taxable); r[3] = money(r[3] + d.value); })
         .sort((a, b) => b[3] - a[3]);
@@ -345,7 +434,7 @@ module.exports = (db) => {
           if (l.doc_type === 'INVOICE' || l.affects_stock) r[2] = qty(r[2] + l.sign * l.qty);
           r[3] = money(r[3] + l.sign * l.taxable);
         }).sort((a, b) => b[3] - a[3]);
-      return { columns: [col('Part No'), col('Description'), count('Qty'), col('Taxable Value', true)],
+      return { columns: [col('Item No'), col('Description'), count('Qty'), col('Taxable Value', true)],
         rows: [...rows, bold('Total', '', '', sum(rows, 3))] };
     },
 
@@ -387,7 +476,7 @@ module.exports = (db) => {
         .map((m) => [m.part_id, m]));
       const rows = stockOn(to).map((p) => [p.part_no, p.name, p.uom, opening.get(p.id) || 0, qty(moved.get(p.id)?.i || 0),
         qty(moved.get(p.id)?.o || 0), p.q, p.rate, p.value]);
-      return { columns: [col('Part No'), col('Name'), col('UoM'), count('Opening'), count('In'), count('Out'),
+      return { columns: [col('Item No'), col('Name'), col('UoM'), count('Opening'), count('In'), count('Out'),
         count('Closing'), col('Avg Cost', true), col('Value', true)],
       rows: [...rows, bold('Total', '', '', '', '', '', '', '', sum(rows, 8))],
       note: 'In and Out include reversals from edited or cancelled documents.' };
@@ -395,10 +484,10 @@ module.exports = (db) => {
   };
 
   return {
-    'reports.list': () => REPORTS.map(([key, title, dates]) => ({ key, title, dates })),
+    'reports.list': () => REPORTS.map(([key, title, dates, party]) => ({ key, title, dates, party })),
 
-    'reports.run': ({ key, from, to, status }) => {
-      const [, title, dates] = REPORTS.find((r) => r[0] === key) || fail('Unknown report');
+    'reports.run': ({ key, from, to, status, party_id }) => {
+      const [, title, dates, party] = REPORTS.find((r) => r[0] === key) || fail('Unknown report');
       const wanted = ['Pending', 'Completed', 'Cancelled'].includes(status) ? status : '';
       if (dates === 'range' || dates === 'asOn') date(to, 'To date');
       if (dates === 'range') {
@@ -406,7 +495,9 @@ module.exports = (db) => {
         if (from > to) fail('The From date is after the To date');
       }
       const period = dates === 'status' ? `Status: ${wanted || 'All'}` : dates === 'range' ? `${day(from)} to ${day(to)}` : `As on ${day(dates === 'asOn' ? to : today())}`;
-      return { key, title, period, ...build[key](from, to, wanted) };
+      const only = party && party_id ? Number(party_id) : null;
+      const name = only ? db.prepare(`SELECT name FROM ${party}s WHERE id=?`).get(only)?.name : '';
+      return { key, title, period: name ? `${period} — ${name}` : period, ...build[key](from, to, wanted, only) };
     },
   };
 };

@@ -154,6 +154,7 @@ const SERIES = [
   ['QUOTE', 'Quotation', 'QT/{FY}/{SEQ}'],
   ['ORDER', 'Sales Order', 'SO/{FY}/{SEQ}'],
   ['PO', 'Purchase Order', 'PO/{FY}/{SEQ}'],
+  ['SPO', 'Service Purchase Order', 'SPO/{FY}/{SEQ}'],
   ['GR', 'Goods Receipt', 'GR/{FY}/{SEQ}'],
   ['INVOICE', 'Invoice', 'INV/{FY}/{SEQ}'],
   ['CN', 'Credit Note', 'CN/{FY}/{SEQ}'],
@@ -187,6 +188,7 @@ const SYSTEM_LEDGERS = [
   ['discount_allowed', 'Discount / Deductions Allowed', 'Indirect Expenses'],
   ['discount_received', 'Discount / Deductions Received', 'Indirect Incomes'],
   ['round_off', 'Round Off', 'Indirect Expenses'],
+  ['charges_in', 'Extra Charges Recovered', 'Indirect Incomes'], ['charges_out', 'Extra Charges on Purchases', 'Direct Expenses'],
 ];
 
 // Older databases only allowed the first set of document types. SQLite cannot change that rule
@@ -232,6 +234,11 @@ function movePartImages(db) {
   });
 }
 
+function addColumns(db, table, definitions) {
+  const present = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  definitions.filter((d) => !present.includes(d.split(' ')[0])).forEach((d) => db.exec(`ALTER TABLE ${table} ADD COLUMN ${d}`));
+}
+
 function openDatabase(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
@@ -244,6 +251,13 @@ function openDatabase(file) {
   const columns = db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name);
   ['mark_seal', 'mark_signature'].filter((c) => !columns.includes(c))
     .forEach((c) => db.exec(`ALTER TABLE documents ADD COLUMN ${c} INTEGER`));
+  // Extra charges, separate taxes, quotation tables and price rows came later too.
+  addColumns(db, 'documents', ['charges TEXT', 'charges_total REAL NOT NULL DEFAULT 0', 'other_tax_total REAL NOT NULL DEFAULT 0',
+    'extra_tables TEXT', 'price_options INTEGER NOT NULL DEFAULT 0',
+    'service INTEGER NOT NULL DEFAULT 0', 'payment_terms TEXT', 'referred_by TEXT', 'pre_tax_name TEXT', 'pre_tax_percent REAL NOT NULL DEFAULT 0', 'pre_tax_total REAL NOT NULL DEFAULT 0']);
+  addColumns(db, 'doc_lines', ['tax2_name TEXT', 'tax2_percent REAL NOT NULL DEFAULT 0', 'tax2_amount REAL NOT NULL DEFAULT 0',
+    'same_item INTEGER NOT NULL DEFAULT 0']);
+  addColumns(db, 'payments', ['deductions TEXT']); // the tax lines that make up the TDS
   movePartImages(db);
   tx(db, () => {
     const series = db.prepare('INSERT OR IGNORE INTO number_series (doc_type,label,format) VALUES (?,?,?)');

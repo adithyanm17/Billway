@@ -23,20 +23,39 @@ module.exports = (db) => ({
         return {
           id: d.id, doc_type: d.doc_type, doc_no: d.doc_no, party_name: d.party_name, doc_date: d.doc_date,
           customer_id: d.customer_id, supplier_id: d.supplier_id, due_date: d.due_date || d.doc_date, ref_no: d.ref_no,
-          total: d.total, credit, debit, paid, advance, balance,
+          total: d.total, taxable: d.subtotal, tax: money(d.pre_tax_total + d.tax_total + d.other_tax_total), charges: d.charges_total, credit, debit, paid, advance, balance,
           available: money(unused.get(d.customer_id, d.supplier_id).v),
         };
       }).filter((d) => d.balance !== 0);
   },
 
+  // For the payment form: the bill split by tax rate, its extra charges, and what was paid on it so far.
+  'payments.bill': ({ id }) => {
+    const doc = db.prepare("SELECT * FROM documents WHERE id=? AND doc_type IN ('INVOICE','GR')").get(id) || fail('Bill not found');
+    const slabs = db.prepare(`SELECT tax_percent AS rate, COALESCE(tax2_name,'') AS other_name, tax2_percent AS other_rate,
+        SUM(taxable) AS taxable, SUM(tax_amount) AS tax, SUM(tax2_amount) AS other_tax
+      FROM doc_lines WHERE doc_id=? GROUP BY tax_percent, tax2_name, tax2_percent ORDER BY tax_percent`).all(id)
+      .map((s) => ({ ...s, taxable: money(s.taxable), tax: money(s.tax), other_tax: money(s.other_tax) }));
+    const paid = db.prepare("SELECT pay_no, pay_date, mode, amount, tds, other_deduction FROM payments WHERE doc_id=? AND status='active' ORDER BY pay_date, id").all(id);
+    return { slabs, pre_tax_name: doc.pre_tax_name, pre_tax_percent: doc.pre_tax_percent, pre_tax_total: doc.pre_tax_total, charges: JSON.parse(doc.charges || '[]'), total: doc.total, history: paid, ...balanceOf(db, doc) };
+  },
+
   'payments.save': (data) => tx(db, () => {
-    const doc = getDoc(db, data.doc_id);
+    // An edited payment is set aside first, so the bill's balance is worked out without it.
+    const old = data.id ? db.prepare("SELECT * FROM payments WHERE id=? AND status='active'").get(data.id) || fail('A cancelled payment cannot be changed') : null;
+    if (old) db.prepare("UPDATE payments SET status='cancelled' WHERE id=?").run(old.id);
+    const doc = getDoc(db, old ? old.doc_id : data.doc_id);
     if (!['INVOICE', 'GR'].includes(doc.doc_type) || doc.status !== 'active') fail('Choose an active invoice or goods receipt');
-    const direction = data.direction === 'OUT' ? 'OUT' : 'IN';
+    const direction = old ? old.direction : data.direction === 'OUT' ? 'OUT' : 'IN';
     const payDate = date(data.pay_date, 'Payment date');
     if (payDate < doc.doc_date) fail(`Payment date cannot be before ${doc.doc_no} (${doc.doc_date})`);
     const amount = money(num(data.amount, 'Amount'));
-    const tds = money(num(data.tds, 'TDS'));
+    // Taxes held back, each at its own percentage; together they are the TDS of this payment.
+    const taxes = (data.deductions || []).filter((d) => Number(d.amount) || Number(d.rate)).map((d) => ({
+      name: text(d.name) || fail('Name each tax that was deducted'), rate: num(d.rate, 'Tax %', { max: 100 }),
+      base: money(num(d.base, 'Amount the tax is on')), amount: money(num(d.amount, 'Tax deducted')),
+    }));
+    const tds = taxes.length ? money(taxes.reduce((s, d) => s + d.amount, 0)) : money(num(data.tds, 'TDS'));
     const other = money(num(data.other_deduction, 'Other deduction'));
     const gross = money(amount + tds + other);
     if (gross <= 0) fail('Enter the amount');
@@ -51,10 +70,16 @@ module.exports = (db) => ({
       if (gross > -balance) fail(`Only ${Math.max(-balance, 0).toFixed(2)} is refundable on ${doc.doc_no}`);
     }
 
-    const payNo = nextNumber(db, `PAY_${direction}`, payDate);
-    const id = Number(db.prepare(`INSERT INTO payments
-      (pay_no,direction,doc_id,pay_date,amount,tds,other_deduction,mode,txn_ref,remarks) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-      .run(payNo, direction, doc.id, payDate, amount, tds, other, mode, text(data.txn_ref), text(data.remarks)).lastInsertRowid);
+    const payNo = old ? old.pay_no : nextNumber(db, `PAY_${direction}`, payDate);
+    const fields = [payDate, amount, tds, other, mode, text(data.txn_ref), text(data.remarks), taxes.length ? JSON.stringify(taxes) : null];
+    let id = old?.id;
+    if (old) {
+      db.prepare("UPDATE payments SET pay_date=?, amount=?, tds=?, other_deduction=?, mode=?, txn_ref=?, remarks=?, deductions=?, status='active' WHERE id=?").run(...fields, id);
+    } else {
+      id = Number(db.prepare(`INSERT INTO payments
+        (pay_date,amount,tds,other_deduction,mode,txn_ref,remarks,deductions,pay_no,direction,doc_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(...fields, payNo, direction, doc.id).lastInsertRowid);
+    }
     postPayment(db, db.prepare('SELECT * FROM payments WHERE id=?').get(id), doc);
     return { id, pay_no: payNo };
   }),

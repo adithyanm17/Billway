@@ -51,6 +51,15 @@ async function setClosed(doc, closed, done) {
   done();
 }
 
+// Yes or No saves the document either way; closing the question goes back to it.
+const askToSave = (name, list) => new Promise((resolve) => {
+  const dlg = modal('New name', h('p', null, `"${name}" is not in ${list}. Save it there too?`), async () => resolve(true), 'Yes, save it');
+  const no = dlg.querySelector('.actions button');
+  no.textContent = 'No';
+  no.addEventListener('click', () => resolve(false));
+  dlg.addEventListener('close', () => resolve(null));
+});
+
 async function cancelDocument(doc, done) {
   if (!(await confirmAction(`Cancel ${doc.doc_no}? It stays on record but no longer counts.`, 'Cancel document'))) return;
   await api('documents.cancel', { id: doc.id });
@@ -75,7 +84,9 @@ function statusActions(row, done) {
 }
 
 // Choose or type earlier documents of one party; their pending items are loaded into the list.
-function sourcePicker(cfg, { partyInput, except, linked, onAdd, onRemove }) {
+function sourcePicker(cfg, { partyInput, nameInput, except, linked, onAdd, onRemove }) {
+  const typedName = () => nameInput.value.trim().toLowerCase();
+  const theirs = (po) => (po.party_id ? String(po.party_id) === partyInput.value : !partyInput.value && po.party_name.toLowerCase() === typedName());
   const chosen = new Set(linked);
   let pending = [];
   const list = h('div', { class: 'po-list' });
@@ -83,8 +94,8 @@ function sourcePicker(cfg, { partyInput, except, linked, onAdd, onRemove }) {
   const numbers = h('datalist', { id: 'po-numbers' });
 
   const draw = () => {
-    const party = Number(partyInput.value) || null;
-    const shown = pending.filter((po) => !party || po.party_id === party);
+    const party = partyInput.value || typedName();
+    const shown = pending.filter((po) => !party || theirs(po));
     numbers.replaceChildren(...shown.map((po) => h('option', { value: po.doc_no }, po.party_name)));
     list.replaceChildren(...(!party ? [h('span', { class: 'muted' }, `Choose the ${cfg.partyWord} to see what is pending, or type a ${cfg.word} number.`)]
       : !shown.length ? [h('span', { class: 'muted' }, cfg.none)]
@@ -93,9 +104,10 @@ function sourcePicker(cfg, { partyInput, except, linked, onAdd, onRemove }) {
           `${po.doc_no} (${day(po.doc_date)}, ${po.lines.length} item${po.lines.length > 1 ? 's' : ''} pending)`))));
   };
   const add = (po) => {
-    if (String(po.party_id) !== partyInput.value) {
-      partyInput.value = String(po.party_id);
+    if (!theirs(po)) {
+      partyInput.value = po.party_id ? String(po.party_id) : '';
       partyInput.dispatchEvent(new Event('change'));
+      nameInput.value = po.party_name;
     }
     if (!chosen.has(po.doc_no)) { chosen.add(po.doc_no); onAdd(po.lines, po); }
     draw();
@@ -106,19 +118,20 @@ function sourcePicker(cfg, { partyInput, except, linked, onAdd, onRemove }) {
     if (e.key !== 'Enter') return;
     e.preventDefault();
     const po = pending.find((p) => p.doc_no.toLowerCase() === typed.value.trim().toLowerCase());
-    const party = Number(partyInput.value) || null;
+    const party = partyInput.value || typedName();
     if (!po) toast(`No pending ${cfg.word} with number ${typed.value.trim()}`, 'error');
-    else if (party && po.party_id !== party && chosen.size) toast(`${po.doc_no} belongs to ${po.party_name}`, 'error');
+    else if (party && !theirs(po) && chosen.size) toast(`${po.doc_no} belongs to ${po.party_name}`, 'error');
     else { typed.value = ''; add(po); }
   });
   partyInput.addEventListener('change', () => {
     // Another party's documents cannot stay on this one.
     [...chosen].forEach((number) => {
       const po = pending.find((p) => p.doc_no === number);
-      if (po && String(po.party_id) !== partyInput.value) remove(number);
+      if (po && !theirs(po)) remove(number);
     });
     draw();
   });
+  nameInput.addEventListener('input', draw);
   api(cfg.method, { except }).then((rows) => { pending = rows; draw(); });
   return h('div', { class: 'card' }, h('h3', null, cfg.title), typed, numbers, list);
 }
@@ -144,7 +157,7 @@ function returnsCard(doc, done) {
     done();
   };
   return h('div', { class: 'card' }, h('h3', null, 'Goods returned'),
-    table([['Date', (r) => day(r.return_date)], ['Part No', 'part_no'], ['Description', 'description'], ['Qty', (r) => `${r.qty} ${r.uom || ''}`, 'n'],
+    table([['Date', (r) => day(r.return_date)], ['Item No', 'part_no'], ['Description', 'description'], ['Qty', (r) => `${r.qty} ${r.uom || ''}`, 'n'],
       ['Remarks', 'note'], ['', (r) => h('button', { class: 'small', onclick: () => undo(r) }, 'Undo'), 'n']], doc.returns));
 }
 
@@ -161,13 +174,14 @@ async function listDocuments(docType) {
   const holder = h('div');
   const columns = [
     ['Number', (r) => (r.revision ? `${r.doc_no} Rev ${r.revision}` : r.doc_no)], ['Date', (r) => day(r.doc_date)],
-    ...partyColumns, ...(type === 'GR' ? [['PO No', 'po_nos']] : []), [types.length > 1 ? 'Ref No' : ui.ref, 'ref_no'], ...(ui.noPrice ? [] : [['Total', (r) => inr(r.total), 'n']]),
+    ...partyColumns, ...(type === 'PO' ? [['Kind', (r) => (r.service ? 'Service' : 'Material')]] : []), ...(type === 'GR' ? [['PO No', 'po_nos']] : []), [types.length > 1 ? 'Ref No' : ui.ref, 'ref_no'], ...(ui.noPrice ? [] : [['Total', (r) => inr(r.total), 'n']]),
     ...(ui.money ? [['Balance', (r) => (r.balance === null ? '' : inr(r.balance)), 'n']] : []),
     ['Status', (r) => badge(r.progress)],
     ...(CLOSABLE.includes(type) ? [['', (r) => statusActions(r, () => listDocuments(type)), 'n']] : []),
     ...(type === 'DC' ? [['Returnable', (r) => (r.returnable ? 'Yes' : '')]] : []),
     ...(type === 'QUOTE' ? [['', (r) => (r.progress === 'Open'
       ? h('button', { class: 'small', onclick: (e) => { e.stopPropagation(); editDocument('ORDER', { from: r.id }); } }, 'Convert to Order') : ''), 'n']] : []),
+    ['', (r) => deleteButton(`${DOC_UI[r.doc_type].one} ${r.doc_no}`, 'documents.delete', r.id, () => listDocuments(type)), 'n'],
   ];
   let query = '';
   const filter = h('select', { 'aria-label': 'Status', style: 'width:auto', onchange: () => draw() },
@@ -177,14 +191,17 @@ async function listDocuments(docType) {
   draw();
   const exportFields = [['Number', 'doc_no'], ['Revision', 'revision'], ['Date', (r) => day(r.doc_date)],
     ...partyColumns, ['GSTIN', 'party_gstin'], [types.length > 1 ? 'Ref No' : ui.ref, 'ref_no'],
-    ['Taxable Value', 'subtotal'], ['Tax', 'tax_total'], ['Round Off', 'round_off'], ['Total', 'total'],
+    ['Taxable Value', 'subtotal'], ['Extra Charges', 'charges_total'], ['Tax Before GST', 'pre_tax_total'], ['Tax', 'tax_total'], ['Other Tax', 'other_tax_total'], ['Round Off', 'round_off'], ['Total', 'total'],
     ...(ui.money ? [['Balance', 'balance']] : []), ['Status', 'progress']];
   show(h('div', { class: 'bar' }, h('h1', null, ui.title), FILTERS[type] ? filter : null, searchBox((q) => { query = q; draw(); }),
     excelButton(ui.title, () => sheet(ui.title, exportFields, visible())),
     NOTE_TYPES.includes(type)
       ? h('span', { class: 'muted' }, `To raise one, open the ${type === 'SDN' ? 'goods receipt' : 'invoice'} and choose Debit/Credit Note.`)
-      : h('button', { class: 'primary', onclick: () => editDocument(type, {}) }, `New ${ui.one}`)), holder);
+      : [type === 'PO' ? h('button', { onclick: () => editDocument(type, { service: true }) }, 'New Service PO') : null,
+        h('button', { class: 'primary', onclick: () => editDocument(type, {}) }, `New ${ui.one}`)]), holder);
 }
+
+const AUTO_NUMBERED = ['QUOTE', 'ORDER', 'INVOICE', 'PO', 'GR', 'CGR'];
 
 // opts: {id} to open, {from} to create from a source document, {} for a blank one.
 async function editDocument(type, opts) {
@@ -196,78 +213,146 @@ async function editDocument(type, opts) {
   let doc;
   if (opts.id) doc = await api('documents.get', { id: opts.id });
   else {
-    doc = opts.from ? await api('documents.draftFrom', { type, sourceId: opts.from }) : { lines: [{}] };
+    doc = opts.from ? await api('documents.draftFrom', { type, sourceId: opts.from }) : { lines: [{}], service: opts.service ? 1 : 0 };
     Object.assign(doc, { doc_date: today(), terms: settings.terms[{ CGR: 'GR', SDC: 'DC' }[type] || type] || '', affects_stock: 0 });
   }
-  const locked = !!doc.id && (doc.status !== 'active' || !!doc.closed || doc.related.some((r) => r) || !!doc.returns?.length);
+  const locked = !!doc.id && doc.status !== 'active'; // only cancelled and superseded documents are read-only
   const partyKey = `${ui.party}_id`;
   const companyState = settings.company.state_code || '';
 
-  const partyOptions = [['', ['QUOTE', 'ENQ'].includes(type) ? '— new prospect (type name) —' : `— choose ${ui.party} —`],
+  const partyLabel = ui.party === 'customer' ? 'Customer' : 'Supplier';
+  const fixedParty = !!(doc.source_id && (doc[partyKey] || NOTE_TYPES.includes(type)));
+  const enquiry = type === 'ENQ';
+  const partyOptions = [['', `— choose ${ui.party} —`],
     ...parties.filter((p) => p.active || p.id === doc[partyKey]).map((p) => [p.id, p.name])];
   const headFields = [
-    { name: partyKey, label: ui.party === 'customer' ? 'Customer' : 'Supplier', type: 'select', options: partyOptions, cls: 'wide', disabled: !!(doc.source_id && doc[partyKey]) },
-    ...(['QUOTE', 'ENQ'].includes(type) ? [{ name: 'party_name', label: 'Prospect name' }] : []),
-    ...(!doc.id && !NOTE_TYPES.includes(type) ? [{ name: 'doc_no', label: 'Number (blank = automatic)' }] : []),
+    { name: partyKey, label: partyLabel, type: 'select', options: partyOptions, cls: 'wide', disabled: fixedParty },
+    { name: 'party_name', label: `${partyLabel} (pick or type a new name)`, list: `${ui.party}-names`, cls: 'wide', disabled: fixedParty },
+    // These are always numbered in sequence; the box only shows the number the save will give.
+    ...(!doc.id && !NOTE_TYPES.includes(type) ? [AUTO_NUMBERED.includes(type)
+      ? { name: 'auto_no', label: 'Number (automatic)', disabled: true } : { name: 'doc_no', label: 'Number (blank = automatic)' }] : []),
     { name: 'doc_date', label: 'Date', type: 'date' },
     { name: 'ref_no', label: ui.ref }, { name: 'ref_date', label: 'Ref Date', type: 'date' },
+    ...(['ENQ', 'QUOTE', 'ORDER', 'INVOICE'].includes(type) ? [{ name: 'referred_by', label: 'Referred by' }] : []),
     ...(ui.due ? [{ name: 'due_date', label: ui.due, type: 'date' }, ...(ui.noPrice ? [] : [{ name: 'payment_terms_days', label: 'Payment Terms (days)', type: 'number' }])] : []),
-    ...(['QUOTE', 'ORDER', 'PO'].includes(type) ? [{ name: 'delivery_terms', label: 'Delivery Terms' }] : []),
+    ...(['QUOTE', 'ORDER', 'PI', 'PO'].includes(type) ? [{ name: 'delivery_terms', label: 'Delivery Terms' }] : []),
+    ...(['QUOTE', 'ORDER', 'PI'].includes(type) ? [{ name: 'payment_terms', label: 'Payment Terms in words (blank = the days, spelt out)', cls: 'wide' }] : []),
     ...(type === 'INVOICE' ? [{ name: 'dispatch_through', label: 'Dispatched Through' }, { name: 'destination', label: 'Destination' }, { name: 'eway_bill_no', label: 'E-way Bill No' }] : []),
     ...(['GR', 'CGR'].includes(type) ? [{ name: 'eway_bill_no', label: 'E-way Bill No' }] : []),
     ...(['DC', 'SDC'].includes(type) && !doc.source_id ? [{ name: 'returnable', label: 'Returnable (goods come back, e.g. job work)', type: 'checkbox', cls: 'wide', default: false },
       { name: 'due_date', label: 'Expected Return', type: 'date' }] : []),
     ...(['DC', 'SDC'].includes(type) ? [{ name: 'dispatch_through', label: 'Dispatched Through' }, { name: 'destination', label: 'Destination' }, { name: 'eway_bill_no', label: 'E-way Bill No' }] : []),
     ...(['QUOTE', 'ENQ'].includes(type) ? [{ name: 'subject', label: type === 'ENQ' ? 'Requirement' : 'Subject', cls: 'wide' }] : []),
-    { name: 'party_contact', label: 'Kind Attention' }, { name: 'party_gstin', label: 'GSTIN' },
-    { name: 'party_state', label: 'State' }, { name: 'party_state_code', label: 'State Code' },
-    { name: 'party_address', label: 'Address', type: 'textarea', cls: 'wide' },
-    ...(ui.party === 'customer' && type !== 'CGR' ? [{ name: 'ship_address', label: 'Shipping Address', type: 'textarea', cls: 'wide' }] : []),
+    ...(enquiry ? [] : [{ name: 'party_contact', label: 'Kind Attention' }, { name: 'party_gstin', label: 'GSTIN' },
+      { name: 'party_state', label: 'State' }, { name: 'party_state_code', label: 'State Code' },
+      { name: 'party_address', label: 'Address', type: 'textarea', cls: 'wide' },
+      ...(ui.party === 'customer' && type !== 'CGR' ? [{ name: 'ship_address', label: 'Shipping Address', type: 'textarea', cls: 'wide' }] : [])]),
   ];
   const head = h('div', { class: 'grid' }, headFields.map((f) => field(f, f.type === 'checkbox' ? !!doc[f.name] : doc[f.name])));
   const input = (name) => head.querySelector(`[name="${name}"]`);
+  if (input('auto_no')) {
+    const showNext = async () => {
+      input('auto_no').value = await api('numbering.next', { doc_type: type, doc_date: input('doc_date').value,
+        series: type === 'CGR' ? 'GR' : type === 'PO' && doc.service ? 'SPO' : type });
+    };
+    input('doc_date').addEventListener('change', showNext);
+    await showNext();
+  }
+  {
+    // One box to pick or type; the list behind it still holds which saved customer it is.
+    const select = input(partyKey);
+    const box = input('party_name');
+    select.closest('label').style.display = 'none';
+    head.append(h('datalist', { id: `${ui.party}-names` }, partyOptions.slice(1).map(([, name]) => h('option', { value: name }))));
+    select.addEventListener('change', () => { if (select.value) box.value = select.selectedOptions[0].textContent; });
+    box.addEventListener('input', () => {
+      const found = parties.find((p) => p.name.toLowerCase() === box.value.trim().toLowerCase());
+      const id = found ? String(found.id) : '';
+      if (select.value === id) return;
+      select.value = id;
+      select.dispatchEvent(new Event('change'));
+    });
+  }
 
   // ----- item lines -----
   const tbody = h('tbody');
   const totals = h('div', { class: 'totals' });
   const activeParts = parts.filter((p) => p.active);
   const datalist = h('datalist', { id: 'part-list' }, activeParts.map((p) => h('option', { value: p.part_no }, p.name)));
+  const taxes = settings.taxes;
+  const gstRates = taxes.filter((t) => t.type === 'gst').map((t) => t.rate);
+  const usualRate = gstRates.includes(18) ? 18 : gstRates[0] || 0;
+  const hasOther = taxes.some((t) => t.type === 'other') || doc.lines.some((l) => l.tax2_name);
+  const isQuote = type === 'QUOTE';
+  // The tax added on the whole amount before GST, one for the document.
+  const beforeTaxes = taxes.filter((t) => t.type === 'before').map((t) => [t.name, t.rate]);
+  if (doc.pre_tax_name && !beforeTaxes.some(([n]) => n === doc.pre_tax_name)) beforeTaxes.push([doc.pre_tax_name, doc.pre_tax_percent]);
+  const preSelect = !ui.noPrice && beforeTaxes.length ? h('select', { 'aria-label': 'Tax on total before GST', onchange: () => recalc() },
+    h('option', { value: '' }, 'None'), beforeTaxes.map(([n, rate]) => h('option', { value: n, 'data-rate': rate }, `${n} (${rate}%)`))) : null;
+  if (preSelect) preSelect.value = doc.pre_tax_name || '';
   // An enquiry lists what is wanted, without prices.
-  const COLS = [['part', 'Part No', 130], ['description', 'Description', 0], ['hsn', 'HSN', 80], ['qty', 'Qty', 80], ['uom', 'UoM', 60],
-    ['rate', 'Rate', 100], ['discount_pct', 'Disc %', 65], ['tax_percent', 'GST %', 65]].filter(([k]) => !ui.noPrice || ['part', 'description', 'qty', 'uom'].includes(k));
+  const COLS = [['part', 'Item No', 88], ['description', 'Description', 0], ...(isQuote ? [] : [['hsn', 'HSN', 58]]), ['qty', 'Qty', 62], ['uom', 'UoM', 74],
+    ['rate', 'Rate', 76], ['discount_pct', 'Disc %', 48], ['tax_percent', 'Tax', 88], ...(hasOther ? [['tax2', 'Other tax', 76]] : []),
+    ...(isQuote ? [['remarks', 'Remarks', 90]] : [])]
+    .filter(([k]) => !(doc.service && k === 'part')).map(([k, label, w]) => [k, doc.service && k === 'hsn' ? 'SAC' : label, w]).filter(([k]) => !ui.noPrice || ['part', 'description', 'qty', 'uom'].includes(k));
+  const SAME = ['part', 'description', 'hsn', 'uom']; // shared by all quantity rows of one item
+  let chargesBox = null;
 
   const recalc = () => {
     let sub = 0;
     let tax = 0;
+    const others = new Map();
+    let charged = 0;
     [...tbody.children].forEach((tr) => {
       const v = (n) => Number(tr.querySelector(`[data-k="${n}"]`)?.value) || 0;
       const taxable = Math.round(v('qty') * v('rate') * (1 - v('discount_pct') / 100) * 100) / 100;
       sub += taxable;
       tax += Math.round(taxable * v('tax_percent')) / 100;
+      const other = tr.querySelector('[data-k="tax2"]');
+      if (other?.value) others.set(other.value, (others.get(other.value) || 0) + Math.round(taxable * rateOf(other)) / 100);
       const amount = tr.querySelector('.amount');
       if (amount) amount.textContent = inr(taxable);
     });
     if (ui.noPrice) { totals.replaceChildren(); return; }
-    const exact = Math.round((sub + tax) * 100) / 100;
+    (chargesBox?.read() || []).forEach((c) => {
+      charged += Number(c.amount) || 0;
+      tax += Math.round((Number(c.amount) || 0) * (Number(c.tax_percent) || 0)) / 100;
+    });
+    // Every other tax is worked out on the amount including the tax on total.
+    const prePct = rateOf(preSelect);
+    const preTotal = Math.round((sub + charged) * prePct) / 100;
+    tax = Math.round(tax * (100 + prePct)) / 100;
+    others.forEach((v, name) => others.set(name, Math.round(v * (100 + prePct)) / 100));
+    const otherTotal = [...others.values()].reduce((s, x) => s + x, 0);
+    const exact = Math.round((sub + charged + preTotal + tax + otherTotal) * 100) / 100;
     const total = settings.options.round_off ? Math.round(exact) : exact;
-    const code = input('party_state_code').value.trim();
+    const code = (input('party_state_code')?.value.trim() || '');
     const inter = code && companyState && code !== companyState;
     const row = (k, v, cls) => h('div', { class: cls }, h('span', null, k), h('span', null, inr(v)));
-    totals.replaceChildren(row('Taxable Value', sub),
-      ...(inter ? [row('IGST', tax)] : [row('CGST', tax / 2), row('SGST', tax / 2)]),
+    totals.replaceChildren(row('Taxable Value', sub), ...(charged ? [row('Extra Charges', charged)] : []),
+      ...(preTotal ? [row(`${preSelect.value} ${prePct}%`, preTotal)] : []),
+      ...(inter ? [row('IGST', tax)] : [row('CGST', tax / 2), row('SGST', tax / 2)]), ...[...others].map(([name, v]) => row(name, v)),
       row('Round Off', total - exact), row('Total', total, 'grand'));
   };
 
-  const addRow = (line) => {
+  const addRow = (line, after) => {
     let partId = line.part_id || null;
     let sourceLine = line.source_line_id || null;
+    let hsn = line.hsn || ''; // kept for later documents even where no HSN box is shown
     const tr = h('tr');
     const cell = (k) => tr.querySelector(`[data-k="${k}"]`);
     tr.dataset.po = line.po_no || '';
-    const initial = { ...line, part: line.part_no, tax_percent: line.tax_percent ?? (partId ? 0 : 18) };
-    COLS.forEach(([k, , width]) => tr.append(h('td', { class: ['qty', 'rate', 'discount_pct', 'tax_percent'].includes(k) ? 'n' : null, style: width ? `width:${width}px` : null },
-      h('input', { 'data-k': k, value: initial[k] ?? '', list: k === 'part' ? 'part-list' : null,
-        type: ['qty', 'rate', 'discount_pct', 'tax_percent'].includes(k) ? 'number' : 'text', step: 'any', 'aria-label': k }))));
+    const initial = { ...line, part: line.part_no, tax_percent: line.tax_percent ?? usualRate };
+    let same = !!line.same_item;
+    const control = (k) => {
+      if (k === 'tax_percent') return gstSelect(taxes, initial.tax_percent, { 'data-k': k, 'aria-label': k });
+      if (k === 'tax2') return otherSelect(taxes, line.tax2_name, line.tax2_percent, { 'data-k': k, 'aria-label': k });
+      if (k === 'uom') return uomSelect(initial.uom, { 'data-k': k, 'aria-label': k });
+      const number = ['qty', 'rate', 'discount_pct'].includes(k);
+      return h('input', { 'data-k': k, value: initial[k] ?? '', list: k === 'part' ? 'part-list' : null, type: number ? 'number' : 'text', step: 'any', 'aria-label': k });
+    };
+    COLS.forEach(([k, , width]) => tr.append(h('td', { 'data-col': k, class: ['qty', 'rate', 'discount_pct'].includes(k) ? 'n' : null,
+      style: width ? `width:${width}px;min-width:${width}px` : 'min-width:130px' }, control(k))));
     if (PICKERS[type]) {
       const note = h('td', { class: 'po-cell' });
       const check = () => {
@@ -280,34 +365,86 @@ async function editDocument(type, opts) {
       tr.check = check;
     }
     tr.append(ui.noPrice ? '' : h('td', { class: 'n amount' }),
-      h('td', { style: 'width:36px' }, h('button', { type: 'button', class: 'small', title: 'Remove line', onclick: () => { tr.remove(); recalc(); } }, '×')));
+      h('td', { class: 'row-buttons' },
+        isQuote ? h('button', { type: 'button', class: 'small', title: 'Another quantity and price of this item', onclick: () => {
+          const copy = tr.read();
+          let last = tr;
+          while (last.nextElementSibling?.isSame()) last = last.nextElementSibling;
+          addRow({ part_id: copy.part_id, part_no: cell('part').value, description: cell('description').value, hsn: copy.hsn,
+            uom: cell('uom').value, rate: copy.rate, discount_pct: copy.discount_pct, tax_percent: copy.tax_percent,
+            tax2_name: copy.tax2_name, tax2_percent: copy.tax2_percent, qty: '', same_item: true }, last);
+          recalc();
+        } }, '+ Qty') : null, ' ',
+        h('button', { type: 'button', class: 'small', title: 'Remove line', onclick: () => { tr.remove(); arrange(); recalc(); } }, '×')));
     tr.addEventListener('input', recalc);
-    cell('part').addEventListener('change', (e) => {
+    tr.addEventListener('change', recalc);
+    tr.isSame = () => same;
+    // A quantity row takes the item of the row above it; the first row can never be one.
+    tr.follow = (above) => {
+      if (!above) same = false;
+      tr.classList.toggle('same', same);
+      if (!same) return;
+      SAME.forEach((k) => {
+        if (!cell(k)) return;
+        const { value } = above.querySelector(`[data-k="${k}"]`);
+        if (k === 'uom') setUom(cell(k), value); else cell(k).value = value;
+      });
+      hsn = above.read().hsn;
+      partId = above.read().part_id;
+    };
+    cell('part')?.addEventListener('change', (e) => {
       const code = e.target.value.trim().toUpperCase();
       const part = activeParts.find((p) => p.part_no === code);
       if (partId !== (part?.id || null)) sourceLine = null; // a different part is no longer that source line
       partId = part ? part.id : null;
-      if (code && !part) { toast(`Part ${code} is not in the Parts list`, 'error'); e.target.value = ''; return; }
+      if (code && !part && ['ENQ', 'QUOTE', 'PI'].includes(type)) { e.target.value = code; arrange(); return; } // not in the list: kept as typed
+      if (code && !part) { toast(`Item ${code} is not in the Items list`, 'error'); e.target.value = ''; return; }
       if (!part) return;
       e.target.value = part.part_no;
       cell('description').value = part.name;
-      cell('uom').value = part.uom;
-      if (cell('hsn')) cell('hsn').value = part.hsn || '';
+      setUom(cell('uom'), part.uom);
+      hsn = part.hsn || '';
+      if (cell('hsn')) cell('hsn').value = hsn;
       if (cell('rate')) cell('rate').value = part[ui.rate];
+      arrange();
       recalc();
     });
+    cell('description').addEventListener('change', () => arrange());
+    // What a screen does not show is kept as it was on the line.
     tr.read = () => ({
-      part_id: partId, source_line_id: sourceLine, remarks: line.remarks,
-      ...Object.fromEntries(COLS.filter(([k]) => k !== 'part').map(([k]) => [k, cell(k).value])),
+      id: line.id, hsn, part_id: partId, part_no: cell('part')?.value.trim().toUpperCase(), source_line_id: sourceLine, remarks: line.remarks, same_item: same,
+      tax2_name: line.tax2_name, tax2_percent: line.tax2_percent,
+      ...Object.fromEntries(COLS.filter(([k]) => !['part', 'tax2'].includes(k)).map(([k]) => [k, cell(k).value])),
+      ...(cell('tax2') ? { tax2_name: cell('tax2').value, tax2_percent: rateOf(cell('tax2')) } : {}),
     });
     tr.excess = () => {
       const over = line.po_no && sourceLine ? Math.round((Number(cell('qty').value) - line.pending) * 1000) / 1000 : 0;
-      return over > 0 ? `${cell('part').value || cell('description').value}: ${over} more than ${line.po_no}` : null;
+      return over > 0 ? `${cell('part')?.value || cell('description').value}: ${over} more than ${line.po_no}` : null;
     };
-    tbody.append(tr);
+    if (after) after.after(tr); else tbody.append(tr);
+    tr.follow(tr.previousElementSibling);
     tr.check?.();
   };
-  doc.lines.forEach(addRow);
+  const arrange = () => [...tbody.children].forEach((tr) => tr.follow(tr.previousElementSibling));
+  doc.lines.forEach((l) => addRow(l));
+
+  if (!ui.noPrice) chargesBox = chargesEditor(taxes, doc.charges || [], () => recalc());
+  const tablesBox = isQuote ? tablesEditor(doc.extra_tables || []) : null;
+  // One choice that sets the tax of every line at once.
+  const applyAll = (k, select) => {
+    select.prepend(h('option', { value: '-' }, 'Choose…'));
+    select.value = '-';
+    select.addEventListener('change', () => {
+      if (select.value === '-') return;
+      [...tbody.querySelectorAll(`[data-k="${k}"]`)].forEach((el) => { el.value = select.value; });
+      recalc();
+    });
+    return select;
+  };
+  const allTaxes = ui.noPrice ? null : h('div', { class: 'bar tax-all' }, h('span', { class: 'muted' }, 'Tax for all items'),
+    applyAll('tax_percent', gstSelect(taxes, usualRate, { 'aria-label': 'Tax for all items' })),
+    hasOther ? [h('span', { class: 'muted' }, 'Other tax for all items'), applyAll('tax2', otherSelect(taxes, '', 0, { 'aria-label': 'Other tax for all items' }))] : null,
+    preSelect ? [h('span', { class: 'muted' }, 'Tax on total, before GST'), preSelect] : null);
 
   input(partyKey).addEventListener('change', (e) => {
     const p = parties.find((x) => String(x.id) === e.target.value) || {};
@@ -318,17 +455,20 @@ async function editDocument(type, opts) {
     if (p.payment_terms_days) set('payment_terms_days', p.payment_terms_days);
     recalc();
   });
-  input('party_state_code').addEventListener('input', recalc);
+  input('party_state_code')?.addEventListener('input', recalc);
 
-  const blank = (tr) => !tr.read().part_id && !tr.querySelector('[data-k="description"]').value.trim();
+  const blank = (tr) => !tr.read().part_id && !tr.read().part_no && !tr.querySelector('[data-k="description"]').value.trim();
   const picker = PICKERS[type] && !locked ? sourcePicker(PICKERS[type], {
     partyInput: input(partyKey),
+    nameInput: input('party_name'),
     except: doc.id || null,
     linked: [...new Set(doc.lines.map((l) => l.po_no).filter(Boolean))],
     onAdd: (lines, from) => {
       if (type === 'INVOICE' && !input('ref_no').value) input('ref_no').value = from.ref_no || '';
+      if (input('referred_by') && !input('referred_by').value) input('referred_by').value = from.referred_by || '';
       [...tbody.children].filter(blank).forEach((tr) => tr.remove());
-      lines.forEach(addRow);
+      lines.forEach((l) => addRow(l));
+      if (preSelect && from.pre_tax_name) preSelect.value = from.pre_tax_name;
       recalc();
     },
     onRemove: (number) => {
@@ -340,15 +480,26 @@ async function editDocument(type, opts) {
 
   const bottom = h('div', { class: 'grid' },
     field({ name: 'notes', label: NOTE_TYPES.includes(type) ? 'Reason / Remarks' : 'Remarks', type: 'textarea', cls: 'wide' }, doc.notes),
-    field({ name: 'terms', label: 'Terms & Conditions', type: 'textarea', cls: 'wide' }, doc.terms),
-    ui.returns ? field({ name: 'affects_stock', label: ui.returns, type: 'checkbox', cls: 'full', default: false }, !!doc.affects_stock) : null);
+    enquiry ? null : field({ name: 'terms', label: 'Terms & Conditions', type: 'textarea', cls: 'wide' }, doc.terms),
+    ui.returns ? field({ name: 'affects_stock', label: ui.returns, type: 'checkbox', cls: 'full', default: false }, !!doc.affects_stock) : null,
+    isQuote ? field({ name: 'price_options', label: 'Quantity rows are price options (do not print a grand total)', type: 'checkbox', cls: 'full', default: false }, !!doc.price_options) : null);
 
   const save = async (revise) => {
     const data = {
-      ...values(head), ...values(bottom), doc_type: type, id: doc.id, revise, source_id: doc.source_id,
+      ...values(head), ...values(bottom), doc_type: type, id: doc.id, revise, source_id: doc.source_id, service: !!doc.service,
       lines: [...tbody.children].map((tr) => tr.read()),
+      charges: chargesBox?.read(), extra_tables: tablesBox?.read(),
+      pre_tax_name: preSelect?.value, pre_tax_percent: rateOf(preSelect),
     };
     data[partyKey] = Number(input(partyKey).value) || null;
+    data.party_name = input('party_name').value.trim();
+    // A name that is not in the masters is added only if wanted. Asked once, not on every later save.
+    const unsaved = !data[partyKey] && data.party_name && !NOTE_TYPES.includes(type)
+      && !(doc.id && data.party_name.toLowerCase() === String(doc.party_name).toLowerCase());
+    if (unsaved) {
+      data.save_party = await askToSave(data.party_name, `${partyLabel}s`);
+      if (data.save_party === null) return;
+    }
     const excess = type === 'GR' ? [...tbody.children].map((tr) => tr.excess()).filter(Boolean) : [];
     if (excess.length && !(await confirmAction(`Excess material: ${excess.join('; ')}. Receive it anyway?`, 'Receive excess'))) return;
     const saved = await api('documents.save', data);
@@ -371,12 +522,12 @@ async function editDocument(type, opts) {
     actions.push(h('button', { onclick: () => preview({ kind: 'doc', id: doc.id }) }, 'Print / PDF'));
     if (type === 'ORDER') actions.push(h('button', { onclick: () => preview({ kind: 'ack', id: doc.id }) }, 'Order Acknowledgement'));
     actions.push(excelButton(doc.doc_no, () => {
-      const items = sheet('Items', [['#', 'line_no'], ['Part No', 'part_no'], ['Description', 'description'], ['HSN', 'hsn'],
-        ['Qty', 'qty'], ['UoM', 'uom'], ['Rate', 'rate'], ['Disc %', 'discount_pct'], ['GST %', 'tax_percent'],
+      const items = sheet('Items', [['#', 'line_no'], ['Item No', 'part_no'], ['Description', 'description'], ...(isQuote ? [] : [['HSN', 'hsn']]),
+        ['Qty', 'qty'], ['UoM', 'uom'], ['Rate', 'rate'], ['Disc %', 'discount_pct'], ['GST %', 'tax_percent'], ['Other Tax', 'tax2_name'], ['Other Tax %', 'tax2_percent'], ['Remarks', 'remarks'],
         ['Taxable', 'taxable'], ['Tax', 'tax_amount'], ['Amount', 'amount']], doc.lines);
       const details = { name: 'Details', columns: ['Field', 'Value'], rows: [['Number', doc.doc_no], ['Date', day(doc.doc_date)],
         [ui.party === 'customer' ? 'Customer' : 'Supplier', doc.party_name], ['GSTIN', doc.party_gstin], [ui.ref, doc.ref_no],
-        ['Taxable Value', doc.subtotal], ['Tax', doc.tax_total], ['Round Off', doc.round_off], ['Total', doc.total]] };
+        ['Taxable Value', doc.subtotal], ['Extra Charges', doc.charges_total], ['Tax Before GST', doc.pre_tax_total], ['Tax', doc.tax_total], ['Other Tax', doc.other_tax_total], ['Round Off', doc.round_off], ['Total', doc.total]] };
       return [items, details];
     }));
     if (doc.status === 'active') {
@@ -399,6 +550,7 @@ async function editDocument(type, opts) {
       }
       actions.push(h('button', { class: 'danger', onclick: () => cancelDocument(doc, reload) }, 'Cancel Document'));
     }
+    actions.push(deleteButton(`${ui.one} ${doc.doc_no}`, 'documents.delete', doc.id, () => listDocuments(type), 'danger'));
   }
   if (!locked) {
     if (type === 'QUOTE' && doc.id) actions.push(h('button', { onclick: () => save(true) }, 'Save as Revision'));
@@ -413,18 +565,20 @@ async function editDocument(type, opts) {
 
   const form = h('fieldset', { disabled: locked, style: 'border:0;padding:0;margin:0;min-width:0' },
     h('div', { class: 'card' }, head),
-    h('div', { class: 'card' }, datalist,
+    h('div', { class: 'card wide-lines' }, datalist, allTaxes,
       h('table', { class: 'lines' }, h('thead', null, h('tr', null, COLS.map(([, label]) => h('th', null, label)), PICKERS[type] ? h('th', null, type === 'GR' ? 'PO' : 'Order') : null,
         ui.noPrice ? null : h('th', { class: 'n' }, 'Amount'), h('th'))), tbody),
       h('button', { type: 'button', class: 'small', style: 'margin-top:8px', onclick: () => { addRow({}); recalc(); } }, '+ Add item'),
       totals),
+    chargesBox?.element, tablesBox?.element,
     h('div', { class: 'card' }, bottom));
 
   if (picker) form.firstChild.after(picker);
   const returned = doc.returns?.length ? returnsCard(doc, () => editDocument(type, { id: doc.id })) : null;
-  show(h('div', { class: 'bar' }, h('h1', null, doc.id ? `${ui.one} ${doc.doc_no}` : `New ${ui.one}`), actions),
+  show(h('div', { class: 'bar' }, h('h1', null, `${doc.id ? '' : 'New '}${doc.service ? 'Service ' : ''}${ui.one}${doc.id ? ` ${doc.doc_no}` : ''}`), actions),
     summary ? h('p', { class: 'muted' }, summary) : [],
     partySwitch ? h('div', { class: 'bar' }, listOf(type) === 'GR' ? 'Received from a' : 'Deliver to a', partySwitch) : [], form);
+  onShow.reopen = () => editDocument(type, doc.id ? { id: doc.id } : opts);
   const adjustments = doc.advance_uses?.length ? h('div', { class: 'card' }, h('h3', null, 'Advance adjusted'),
     table([['Advance', 'adv_no'], ['Date', (u) => day(u.use_date)], ['Amount', (u) => inr(u.amount), 'n'],
       ['', (u) => h('button', { class: 'small', onclick: async () => {

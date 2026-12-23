@@ -16,7 +16,7 @@ function loginForm(title, fields, buttonLabel, onSubmit, ...extra) {
       button.disabled = true;
       try { await onSubmit(values(form)); } finally { button.disabled = false; }
     },
-  }, h('img', { class: 'logo', src: 'logo.png', alt: 'BillWay' }), h('h3', null, title), fields, h('div', { class: 'actions' }, h('span', null, extra), button));
+  }, h('img', { class: 'logo', src: companyBrand.logo || 'logo.png', alt: 'Logo' }), h('h3', null, title), fields, h('div', { class: 'actions' }, h('span', null, extra), button));
   show(form);
   form.querySelector('input')?.focus();
 }

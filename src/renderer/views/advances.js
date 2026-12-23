@@ -1,22 +1,23 @@
 'use strict';
 // Accounts > Advances: receive from customers, pay to suppliers, adjust against bills, refund.
 
-async function newAdvance(direction, preset, done) {
+async function newAdvance(direction, preset, done, entry) {
   const customer = direction === 'IN';
   const [parties, orders] = await Promise.all([
     api('masters.list', { kind: customer ? 'customers' : 'suppliers' }), api('documents.list', { type: customer ? 'ORDER' : 'PO' })]);
-  const active = parties.filter((p) => p.active);
+  const partyId = entry ? entry[customer ? 'customer_id' : 'supplier_id'] : preset?.party_id;
+  const active = parties.filter((p) => p.active || p.id === partyId);
   if (!active.length) { toast(`Add a ${customer ? 'customer' : 'supplier'} first`, 'error'); return; }
   const partyKey = customer ? 'customer_id' : 'supplier_id';
   const body = h('div', { class: 'grid' },
-    field({ name: 'party_id', label: customer ? 'Customer' : 'Supplier', type: 'select', cls: 'wide', options: active.map((p) => [p.id, p.name]) }, preset?.party_id),
+    field({ name: 'party_id', label: customer ? 'Customer' : 'Supplier', type: 'select', cls: 'wide', options: active.map((p) => [p.id, p.name]) }, partyId),
     field({ name: 'ref_doc_id', label: customer ? 'Against sales order (optional)' : 'Against PO (optional)', type: 'select', cls: 'wide', options: [['', '—']] }),
-    field({ name: 'adv_date', label: 'Date', type: 'date' }, today()),
-    field({ name: 'amount', label: 'Amount', type: 'number' }),
-    field({ name: 'tds', label: 'TDS deducted', type: 'number' }, 0),
-    field({ name: 'mode', label: 'Mode of Payment', type: 'select', options: MODES.map((m) => [m, m]) }),
-    field({ name: 'txn_ref', label: 'Transaction / Cheque No' }),
-    field({ name: 'remarks', label: 'Note', cls: 'wide' }));
+    field({ name: 'adv_date', label: 'Date', type: 'date' }, entry?.adv_date || today()),
+    field({ name: 'amount', label: 'Amount', type: 'number' }, entry?.amount),
+    field({ name: 'tds', label: 'TDS deducted', type: 'number' }, entry?.tds ?? 0),
+    field({ name: 'mode', label: 'Mode of Payment', type: 'select', options: MODES.map((m) => [m, m]) }, entry?.mode),
+    field({ name: 'txn_ref', label: 'Transaction / Cheque No' }, entry?.txn_ref),
+    field({ name: 'remarks', label: 'Note', cls: 'wide' }, entry?.remarks));
   const party = body.querySelector('[name="party_id"]');
   const order = body.querySelector('[name="ref_doc_id"]');
   const fill = () => {
@@ -25,9 +26,10 @@ async function newAdvance(direction, preset, done) {
   };
   party.addEventListener('change', fill);
   fill();
-  if (preset?.ref_doc_id) order.value = String(preset.ref_doc_id);
-  modal(customer ? 'Advance received from customer' : 'Advance paid to supplier', body, async (v) => {
-    const saved = await api('advances.save', { ...v, direction, party_id: Number(v.party_id), ref_doc_id: Number(v.ref_doc_id) || null });
+  const orderId = entry ? entry.ref_doc_id : preset?.ref_doc_id;
+  if (orderId) order.value = String(orderId);
+  modal(`${entry ? `Edit ${entry.adv_no} — ` : ''}${customer ? 'Advance received from customer' : 'Advance paid to supplier'}`, body, async (v) => {
+    const saved = await api('advances.save', { ...v, id: entry?.id, direction, party_id: Number(v.party_id), ref_doc_id: Number(v.ref_doc_id) || null });
     toast(`${saved.adv_no} saved`);
     done();
   });
@@ -106,6 +108,7 @@ VIEWS.advances = async () => {
     ['', (r) => [
       r.unused > 0 ? [small('Adjust', () => adjustAdvance({ advance: r }, VIEWS.advances)), ' ', small('Refund', () => refundAdvance(r, VIEWS.advances)), ' '] : null,
       small('Print', () => preview({ kind: 'advance', id: r.id })), ' ',
+      r.status === 'active' ? [small('Edit', () => newAdvance(r.direction, null, VIEWS.advances, r)), ' '] : null,
       r.status === 'active' && !r.adjusted && !r.refunded ? small('Cancel', async () => {
         if (!(await confirmAction(`Cancel advance ${r.adv_no}?`, 'Cancel advance'))) return;
         await api('advances.cancel', { id: r.id });

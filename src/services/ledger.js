@@ -5,7 +5,19 @@ const { fail, money, text, num, date } = require('./util');
 
 const system = (db, key) => db.prepare('SELECT id FROM ledgers WHERE system_key=?').get(key).id;
 
-function partyLedger(db, { customer_id, supplier_id }) {
+// Bills raised on a name that was not added to the masters still need an account of their own.
+function unsavedLedger(db, name, isCustomer) {
+  const full = `${name} (unsaved ${isCustomer ? 'customer' : 'supplier'})`;
+  const found = db.prepare('SELECT id FROM ledgers WHERE name=?').get(full);
+  if (found) return found.id;
+  return Number(db.prepare('INSERT INTO ledgers (name,group_id,opening_type) VALUES (?,(SELECT id FROM ledger_groups WHERE name=?),?)')
+    .run(full, isCustomer ? 'Sundry Debtors' : 'Sundry Creditors', isCustomer ? 'Dr' : 'Cr').lastInsertRowid);
+}
+const billsCustomer = (doc) => ['INVOICE', 'CN', 'DN'].includes(doc.doc_type);
+
+function partyLedger(db, doc) {
+  const { customer_id, supplier_id } = doc;
+  if (!customer_id && !supplier_id) return unsavedLedger(db, doc.party_name, billsCustomer(doc));
   const isCustomer = !!customer_id;
   const col = isCustomer ? 'customer_id' : 'supplier_id';
   const partyId = isCustomer ? customer_id : supplier_id;
@@ -18,6 +30,15 @@ function partyLedger(db, { customer_id, supplier_id }) {
     VALUES (?,(SELECT id FROM ledger_groups WHERE name=?),?,?)`)
     .run(name, isCustomer ? 'Sundry Debtors' : 'Sundry Creditors', partyId, isCustomer ? 'Dr' : 'Cr')
     .lastInsertRowid);
+}
+
+// Each separate tax (cess and the like) has its own ledger, one for sales and one for purchases.
+function taxLedger(db, name, side) {
+  const full = `${name} (${side === 'out' ? 'Output' : 'Input'} tax)`;
+  const found = db.prepare('SELECT id FROM ledgers WHERE name=?').get(full);
+  if (found) return found.id;
+  return Number(db.prepare('INSERT INTO ledgers (name,group_id) VALUES (?,(SELECT id FROM ledger_groups WHERE name=?))')
+    .run(full, side === 'out' ? 'Duties and Taxes' : 'Tax Receivable').lastInsertRowid);
 }
 
 function removeVoucher(db, sourceType, sourceId) {
@@ -61,6 +82,10 @@ function postDocument(db, doc) {
     entries.push([system(db, `${map.tax}_sgst`), sign * money(doc.tax_total - cgst)]);
   }
   entries.push([system(db, 'round_off'), sign * doc.round_off]);
+  entries.push([system(db, map.tax === 'out' ? 'charges_in' : 'charges_out'), sign * doc.charges_total]);
+  if (doc.pre_tax_total) entries.push([taxLedger(db, doc.pre_tax_name, map.tax), sign * doc.pre_tax_total]);
+  db.prepare(`SELECT tax2_name AS name, SUM(tax2_amount) AS v FROM doc_lines WHERE doc_id=? AND tax2_amount<>0 GROUP BY tax2_name`)
+    .all(doc.id).forEach((t) => entries.push([taxLedger(db, t.name, map.tax), sign * t.v]));
   writeVoucher(db, {
     voucher_no: doc.doc_no, voucher_type: map.type, voucher_date: doc.doc_date,
     ref_no: doc.doc_no, narration: doc.party_name, source_type: 'DOC', source_id: doc.id,
@@ -71,7 +96,7 @@ function postDocument(db, doc) {
 function postPayment(db, pay, doc) {
   removeVoucher(db, 'PAY', pay.id);
   if (pay.status !== 'active') return;
-  const isCustomer = !!doc.customer_id;
+  const isCustomer = billsCustomer(doc);
   const sign = pay.direction === 'IN' ? 1 : -1;
   const gross = money(pay.amount + pay.tds + pay.other_deduction);
   // For a supplier payment the deductions are credited, so they follow the money's side.
@@ -164,14 +189,19 @@ function services(db) {
     'ledger.vouchers': () => db.prepare(`SELECT v.*, SUM(e.dr) AS amount FROM vouchers v
       JOIN voucher_entries e ON e.voucher_id=v.id GROUP BY v.id ORDER BY v.voucher_date DESC, v.id DESC`).all(),
 
-    'ledger.journal': ({ voucher_date, narration, entries }) => tx(db, () => {
+    'ledger.voucherLines': ({ id }) => db.prepare('SELECT ledger_id, dr, cr FROM voucher_entries WHERE voucher_id=? ORDER BY id').all(id),
+
+    'ledger.journal': ({ id, voucher_date, narration, entries }) => tx(db, () => {
       date(voucher_date, 'Date');
       const rows = (entries || []).filter((e) => e.ledger_id && (Number(e.dr) || Number(e.cr)));
       if (rows.length < 2) fail('Enter at least two lines');
       const signed = rows.map((e) => [num(e.ledger_id, 'Ledger', { min: 1 }),
         num(e.dr, 'Debit') - num(e.cr, 'Credit')]);
+      // An edited journal keeps its number.
+      const old = id ? db.prepare("SELECT * FROM vouchers WHERE id=? AND source_type='MANUAL'").get(id) || fail('Only journal entries can be edited here') : null;
+      if (old) db.prepare('DELETE FROM vouchers WHERE id=?').run(old.id);
       return writeVoucher(db, {
-        voucher_no: nextNumber(db, 'JOURNAL', voucher_date), voucher_type: 'Journal', voucher_date,
+        voucher_no: old ? old.voucher_no : nextNumber(db, 'JOURNAL', voucher_date), voucher_type: 'Journal', voucher_date,
         narration: text(narration), source_type: 'MANUAL',
       }, signed);
     }),

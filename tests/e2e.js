@@ -85,6 +85,8 @@ async function run() {
 
   await step('first opening asks about a backup, company details and a password', async () => {
     await page(`
+      await t.wait(() => t.root().textContent.includes('Choose a folder for your data'), 'data folder question');
+      await t.click('Keep this folder');
       await t.wait(() => t.root().textContent.includes('Do you have a backup'), 'setup');
       if (getComputedStyle(document.getElementById('nav')).display !== 'none') throw new Error('menu shown during setup');
       await t.click('No, start fresh');
@@ -94,7 +96,7 @@ async function run() {
       t.set('name', 'EDAC Multitech'); await t.click('Continue');
       await t.wait(() => t.root().textContent.includes('set a password'), 'password step');
       await t.click('No, skip');
-      await t.heading('Dashboard');`);
+      await t.heading('Overview');`);
   });
 
   await step('company settings, seal, signature, numbering and terms', () => page(`
@@ -115,7 +117,7 @@ async function run() {
     await t.click('Save'); await t.closed();
     await t.go('suppliers', 'Suppliers'); await t.click('New Supplier');
     t.set('name', 'Kovai Steels'); t.set('state_code', '33'); await t.click('Save'); await t.closed();
-    await t.go('parts', 'Parts'); await t.click('New Part');
+    await t.go('parts', 'Items'); await t.click('New Item');
     t.set('part_no', 'BRK-001'); t.set('name', 'Mounting bracket'); t.set('hsn', '7308'); t.set('sale_rate', '250'); t.set('purchase_rate', '150');
     await t.click('Save'); await t.closed();`));
 
@@ -138,7 +140,7 @@ async function run() {
   await shot('2-invoice');
 
   await step('record a part payment and open the print preview', () => page(`
-    await t.click('Record Payment'); t.set('amount', '1000'); t.set('mode', 'UPI'); await t.click('Save'); await t.closed();
+    await t.click('Record Payment'); await t.wait(() => document.querySelector('dialog[open]'), 'payment form'); t.set('amount', '1000'); t.set('mode', 'UPI'); await t.click('Save'); await t.closed();
     await t.wait(() => t.root().textContent.includes('balance 770.00'), 'new balance');
     await t.click('Print / PDF');
     await t.wait(() => document.querySelector('dialog.preview iframe'), 'preview');
@@ -179,7 +181,7 @@ async function run() {
   await shot('4-trial-balance');
   await page("await t.go('stock', 'Stock'); await t.wait(() => t.root().textContent.includes('14 Nos'), '14 in stock');");
   await shot('5-stock');
-  await page("await t.go('dashboard', 'Dashboard');");
+  await page("await t.go('dashboard', 'Overview');");
   await shot('6-dashboard');
 
   const saved = [];
@@ -204,7 +206,7 @@ async function run() {
   await step('all financial reports open and download to Excel', async () => {
     await page("await t.go('reports', 'Financial Reports');");
     const titles = await page("return [...document.querySelectorAll('.report-list button')].map((b) => b.textContent);");
-    assert.equal(titles.length, 21);
+    assert.equal(titles.length, 26);
     for (const title of titles) {
       await page(`await t.click(${JSON.stringify(title)});
         await t.wait(() => document.querySelector('main h3')?.textContent.startsWith(${JSON.stringify(title)}), 'report');
@@ -218,11 +220,11 @@ async function run() {
     for (const [route, heading] of [['quotes', 'Quotations'], ['orders', 'Sales Orders'], ['invoices', 'Invoices'],
       ['purchase-orders', 'Purchase Orders'], ['receipts', 'Goods Receipts'], ['stock', 'Stock'], ['payments', 'Payments'],
       ['credit-notes', 'Credit Notes'], ['ledgers', 'Ledgers'], ['vouchers', 'Vouchers'], ['trial-balance', 'Trial Balance'],
-      ['customers', 'Customers'], ['suppliers', 'Suppliers'], ['parts', 'Parts']]) {
+      ['customers', 'Customers'], ['suppliers', 'Suppliers'], ['parts', 'Items']]) {
       await page(`await t.go('${route}', '${heading}'); ${excelClick}`);
     }
     await page(`await t.go('invoices', 'Invoices'); document.querySelector('main tbody tr').click(); await t.heading('INV/'); ${excelClick}`);
-    assert.equal(saved.length, 36);
+    assert.equal(saved.length, 41);
     saved.forEach((f) => assert.equal(fs.readFileSync(f).subarray(0, 2).toString(), 'PK', f));
   });
 
@@ -303,7 +305,7 @@ async function run() {
 
   await step('part files: five at most, pictures compressed, shown and printable', async () => {
     await page(`
-      await t.go('parts', 'Parts'); document.querySelector('main tbody tr').click();
+      await t.go('parts', 'Items'); document.querySelector('main tbody tr').click();
       const input = await t.wait(() => document.querySelector('dialog [aria-label="Photos and files"]'), 'file input');
       const make = async (size, name) => {
         const c = Object.assign(document.createElement('canvas'), { width: size, height: size });
@@ -387,10 +389,11 @@ async function run() {
       await t.click('Save'); await t.heading('INV/');`);
     assert.equal(api.call('documents.get', { id: order.id }).progress, 'Completed');
     await page(`
-      await t.go('dashboard', 'Dashboard');
+      await t.go('dashboard', 'Overview');
       await t.wait(() => t.root().querySelector('svg.chart .mark'), 'chart');`);
     await shot('14-dashboard');
     await page(`
+      await new Promise((r) => setTimeout(r, 1700));
       const main = document.getElementById('main'); main.scrollTop = 520;`);
     await shot('15-dashboard-charts');
     await page(`
@@ -426,7 +429,7 @@ async function run() {
     await page(`
       await t.click('Excel'); await t.toast('Saved');
       await t.go('movements', 'Material Transactions');
-      const part = document.querySelector('input[aria-label="Part"]'); part.value = 'BRK-001'; part.dispatchEvent(new Event('change'));
+      const part = document.querySelector('input[aria-label="Item"]'); part.value = 'BRK-001'; part.dispatchEvent(new Event('change'));
       await t.wait(() => t.root().textContent.includes('Closing'), 'summary');`);
     await shot('18-movements');
     await page(`
@@ -445,9 +448,232 @@ async function run() {
     await shot('19-payments');
     await page(`
       [...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${bill.doc_no}')).querySelector('button.primary').click();
-      await t.wait(() => document.querySelector('dialog'), 'payment dialog'); await t.click('Save');
+      await t.wait(() => document.querySelector('dialog'), 'payment dialog');
+      const at = (label) => [...t.root().querySelectorAll('[aria-label="' + label + '"]')];
+      const box = (name) => Number(t.root().querySelector('[name="' + name + '"]').value);
+      const due = box('amount');
+      const rate = (i, value) => { at('Tax %')[i].value = value; at('Tax %')[i].dispatchEvent(new Event('input', { bubbles: true })); };
+      await t.click('+ Add tax %'); rate(0, '2'); await t.click('+ Add tax %'); rate(1, '1');
+      const held = at('Tax deducted').reduce((s, el) => s + Number(el.value), 0);
+      if (!held || Math.abs(box('tds') - held) > .001 || Math.abs(box('amount') + held - due) > .001) throw new Error('tax lines do not add up: ' + [due, held, box('tds'), box('amount')]);
+    `);
+    await shot('19b-payment-taxes');
+    await page(`
+      await t.click('Save');
       await t.wait(() => !document.querySelector('dialog') && !t.root().querySelector('tbody').textContent.includes('${bill.doc_no}'), 'bill gone');`);
     assert.ok(!api.call('payments.open').some((d) => d.id === bill.id));
+  });
+
+  await step('taxes, extra charges, quantity rows, tables, pictures, logos and notifications', async () => {
+    const api = main.getApi();
+    const { images, taxes } = api.call('settings.get');
+    api.call('settings.saveTaxes', { rows: [...taxes, { name: 'Cess', rate: 1, type: 'other', description: 'Cess' }] });
+    api.call('settings.saveLogos', { enabled: true, list: [{ data: images.seal, position: 'left' }, { data: images.signature, position: 'right' }] });
+    await page(`
+      await t.go('settings', 'Settings');
+      await t.wait(() => t.root().textContent.includes('Extra logos on printouts') && t.root().querySelectorAll('.logo-list img').length === 2, 'logos in settings');
+      await t.go('quotes', 'Quotations'); await t.click('New Quotation');
+      await t.wait(() => t.root().querySelector('[data-k="part"]'), 'quote form');
+      t.set('customer_id', 'Ganesh'); t.set('part', 'BRK-001'); t.set('qty', '10'); t.set('rate', '250');
+      await t.click('+ Qty');
+      t.set('qty', '100', 1); t.set('rate', '220', 1); t.set('remarks', 'Bulk price', 1); t.set('tax2', 'Cess', 1);
+      await t.click('+ Add charge');
+      const set = (label, value) => { const el = t.root().querySelector('[aria-label="' + label + '"]'); el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); };
+      set('Charge description', 'Freight'); set('Charge amount', '500');
+      await t.click('+ Add table'); set('Row 1 column 1', 'Material'); set('Row 2 column 1', 'Steel');`);
+    await shot('20-quote-editor');
+    await page(`const card = document.querySelector('.wide-lines'); if (card.scrollWidth > card.clientWidth + 1) throw new Error('line table is wider than the window: ' + card.scrollWidth + ' > ' + card.clientWidth);
+      await t.wait(() => !document.getElementById('splash'), 'start animation to finish');`);
+    await page(`await t.click('Save'); await t.toast('saved'); await t.wait(() => t.root().querySelector('h1').textContent.includes('QT/'), 'saved quote'); await t.click('Print / PDF');
+      await t.wait(() => document.querySelector('dialog.preview iframe'), 'preview');`);
+    await shot('21-quote-print');
+    const quote = api.call('documents.list', { type: 'QUOTE' })[0];
+    const { html } = api.call('print.build', { kind: 'doc', id: quote.id });
+    assert.ok(html.includes('rowspan="2"') && html.includes('class="photos"') && html.includes('Bulk price') && html.includes('Cess') && html.includes('Freight') && html.includes('Material'));
+    assert.equal((html.match(/alt="logo"/g) || []).length, 3);
+    assert.deepEqual(api.call('documents.get', { id: quote.id }).lines.map((l) => [l.qty, l.rate, l.same_item]), [[10, 250, 0], [100, 220, 1]]);
+    fs.writeFileSync(path.join(out, 'quote.pdf'), await main.renderPdf({ kind: 'doc', id: quote.id }));
+    const receipt = api.call('documents.save', { doc_type: 'GR', supplier_id: api.call('masters.list', { kind: 'suppliers' })[0].id, doc_date: api.call('documents.get', { id: quote.id }).doc_date,
+      lines: [{ description: 'Sheet metal', qty: 2, rate: 500, tax_percent: 12 }], charges: [{ description: 'Loading', amount: 80 }] });
+    await page(`document.querySelector('dialog.preview')?.remove(); document.querySelector('.due-popup')?.remove();
+      await t.go('payments', 'Payments'); [...t.root().querySelectorAll('button')].find((b) => b.textContent.startsWith('To pay suppliers')).click();
+      await t.wait(() => t.root().textContent.includes('${receipt.doc_no}'), 'receipt listed');
+      [...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${receipt.doc_no}')).querySelector('button.primary').click();
+      await t.wait(() => document.querySelector('dialog[open] .breakdown')?.textContent.includes('Loading'), 'tax breakdown');`);
+    await shot('23-payment-form');
+    await page(`await t.click('Cancel'); await t.go('receipts', 'Goods Receipts'); [...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${receipt.doc_no}')).click();
+      await t.wait(() => t.root().querySelector('[data-k="tax_percent"]')?.value === '12', 'tax on the receipt line'); document.querySelector('.wide-lines').scrollIntoView();`);
+    await shot('24-receipt');
+    await page(`const card = document.querySelector('.wide-lines'); if (card.scrollWidth > card.clientWidth + 1) throw new Error('receipt lines wider than the window: ' + card.scrollWidth + ' > ' + card.clientWidth);
+      const all = card.querySelector('[aria-label="Tax for all items"]'); all.value = '5'; all.dispatchEvent(new Event('change', { bubbles: true }));
+      if (card.querySelector('tbody [data-k="tax_percent"]').value !== '5') throw new Error('tax not applied to all lines');`);
+    api.call('documents.save', { doc_type: 'PO', supplier_id: api.call('masters.list', { kind: 'suppliers' })[0].id, doc_date: '2026-01-01', due_date: '2026-01-05',
+      lines: [{ description: 'Late material', qty: 1, rate: 100, tax_percent: 18 }] });
+    await page(`document.querySelector('dialog.preview')?.remove(); await t.go('dashboard', 'Overview');
+      await t.wait(() => document.querySelector('.bell .count'), 'bell count');
+      const bell = document.querySelector('.bell');
+      const at = bell.getBoundingClientRect();
+      if (bell.closest('nav') || at.top > 40 || innerWidth - at.right > 60 || getComputedStyle(bell).position !== 'fixed') throw new Error('notifications are not fixed at the top right');
+      await t.wait(() => document.querySelector('.due-popup'), 'pop-up');`);
+    await shot('22-notifications');
+    await page(`document.querySelector('.due-popup').remove(); document.querySelector('.bell').click();
+      await t.wait(() => t.root().textContent.includes('Purchase order'), 'notification list'); await t.click('Close');`);
+
+    // Closing asks first; "Cancel" keeps the window.
+    const { dialog } = require('electron');
+    const real = dialog.showMessageBoxSync;
+    let asked = 0;
+    dialog.showMessageBoxSync = () => { asked += 1; return 1; };
+    main.confirmClose();
+    win.close();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(asked === 1 && !win.isDestroyed());
+    dialog.showMessageBoxSync = real;
+    win.removeAllListeners('close');
+  });
+
+  await step('a tax on the total is added before GST on the screen', async () => {
+    const api = main.getApi();
+    api.call('settings.saveTaxes', { rows: [...api.call('settings.get').taxes, { name: 'Special 10%', rate: 10, type: 'before' }, { name: 'GST 10%', rate: 10 }] });
+    await page(`await t.go('invoices', 'Invoices'); await t.click('New Invoice');
+      await t.wait(() => t.root().querySelector('[data-k="qty"]'), 'invoice form');
+      t.set('qty', '90'); t.set('rate', '100'); t.set('tax_percent', 'GST 10%');
+      const pre = t.root().querySelector('[aria-label="Tax on total before GST"]'); pre.value = 'Special 10%'; pre.dispatchEvent(new Event('change', { bubbles: true }));
+      await t.wait(() => t.root().querySelector('.totals .grand').textContent.includes('10,890.00'), 'compound total, got ' + t.root().querySelector('.totals').textContent);
+      document.querySelector('.wide-lines').scrollIntoView();`);
+    await shot('25-tax-on-total');
+  });
+
+  await step('service PO, landscape printout, party report and company logo on the start screen', async () => {
+    const api = main.getApi();
+    await page(`document.querySelector('.due-popup')?.remove(); await t.go('purchase-orders', 'Purchase Orders'); await t.click('New Service PO');
+      await t.wait(() => t.root().querySelector('h1').textContent.includes('New Service Purchase Order'), 'service form');
+      if (t.root().querySelector('[data-k="part"]')) throw new Error('a service PO has no item number');
+      t.set('supplier_id', 'Kovai'); t.set('description', 'Annual maintenance'); t.set('qty', '1'); t.set('rate', '5000');
+      await t.click('Save'); await t.toast('saved');
+      await t.wait(() => t.root().querySelector('h1').textContent.includes('SPO/'), 'saved'); await t.click('Print / PDF');
+      const layout = await t.wait(() => document.querySelector('dialog.preview [aria-label="Page layout"]'), 'layout choice');
+      layout.value = 'landscape'; layout.dispatchEvent(new Event('change'));
+      await t.wait(() => document.querySelector('dialog.preview iframe').srcdoc.includes('A4 landscape'), 'landscape preview');
+      await t.click('Close'); await t.go('reports', 'Financial Reports'); await t.click('Tax Report');
+      await t.wait(() => t.root().textContent.includes('Tax on Purchases'), 'tax report');
+      await t.click('Received from Customers');
+      await t.wait(() => t.root().querySelector('[aria-label="Report party"]'), 'customer filter');`);
+    await shot('26-received-report');
+    assert.equal(api.call('auth.brand').name, api.call('settings.get').company.name);
+  });
+
+  await step('type a new customer and an unlisted item, numbers only, same-item label scrolls with its row', async () => {
+    await page(`document.querySelector('.due-popup')?.remove(); await t.go('quotes', 'Quotations'); await t.click('New Quotation');
+      await t.wait(() => t.root().querySelector('[data-k="qty"]'), 'quote form');
+      const box = t.root().querySelector('[name="party_name"]'); box.value = 'Brand New Buyer'; box.dispatchEvent(new Event('input', { bubbles: true }));
+      t.set('part', 'XYZ-9'); t.set('description', 'Special jig'); t.set('rate', '100');
+      const qty = t.root().querySelector('[data-k="qty"]');
+      if (qty.type !== 'text') throw new Error('quantity still has spin buttons');
+      t.set('qty', '1a2.5.x');
+      if (qty.value !== '12.5') throw new Error('non-numbers accepted: ' + qty.value);
+      await t.click('+ Qty');
+      const label = t.root().querySelector('tr.same [data-col="description"]');
+      if (getComputedStyle(label).position !== 'relative') throw new Error('same item label is not tied to its row');
+      t.root().querySelectorAll('[data-k="qty"]')[1].value = '3';
+      label.scrollIntoView();`);
+    await shot('27-typed-customer');
+    await page(`await t.click('Save'); await t.click('Yes, save it'); await t.toast('saved');`);
+  });
+
+  await step('enquiry has only what it needs, and the menu logo stays still across screens', async () => {
+    await page(`await t.go('enquiries', 'Enquiries'); await t.click('New Enquiry');
+      await t.wait(() => t.root().querySelector('[data-k="uom"]'), 'enquiry form');
+      const extra = ['party_contact', 'party_gstin', 'party_state', 'party_state_code', 'party_address', 'ship_address', 'terms']
+        .filter((n) => t.root().querySelector('[name="' + n + '"]'));
+      if (extra.length) throw new Error('enquiry still asks for ' + extra);
+      if (!t.root().querySelector('[name="referred_by"]')) throw new Error('no Referred by');
+      if (t.root().querySelector('[data-k="uom"]').tagName !== 'SELECT') throw new Error('unit is not a list');
+      const logo = document.querySelector('#nav .brand img');
+      await t.go('quotes', 'Quotations'); await t.go('orders', 'Sales Orders');
+      if (document.querySelector('#nav .brand img') !== logo) throw new Error('menu logo was redrawn');
+      if (logo.getAnimations().length) throw new Error('menu logo is animating');`);
+    await shot('28-enquiry');
+  });
+
+  await step('each menu section keeps what was open, typed or saved', async () => {
+    await page(`document.querySelector('.due-popup')?.remove();
+      const menu = async (route, heading) => { document.querySelector('#nav a[href="#' + route + '"]').click(); await t.heading(heading); };
+      const value = (name) => document.querySelector('main [name="' + name + '"]')?.value;
+      document.querySelector('#nav a[href="#enquiries"]').click(); await menu('enquiries', 'Enquiries'); await t.click('New Enquiry');
+      await t.wait(() => t.root().querySelector('[name="referred_by"]'), 'enquiry form');
+      t.set('referred_by', 'Half typed');
+      await menu('quotes', 'Quotations');
+      document.querySelector('main tbody tr').click(); await t.heading('Quotation QT/');
+      const open = document.querySelector('main h1').textContent;
+      await menu('enquiries', 'New Enquiry');
+      if (value('referred_by') !== 'Half typed') throw new Error('typed entry was lost: ' + value('referred_by'));
+      await menu('quotes', open);
+      await menu('enquiries', 'New Enquiry');
+      await menu('enquiries', 'Enquiries');
+      await t.wait(() => [...document.querySelectorAll('main button')].some((b) => b.textContent === 'New Enquiry'), 'list on second click');`);
+  });
+
+  await step('quote, order, invoice, PO and receipt numbers are automatic and locked', async () => {
+    for (const [route, heading, button] of [['quotes', 'Quotations', 'New Quotation'], ['orders', 'Sales Orders', 'New Sales Order'], ['invoices', 'Invoices', 'New Invoice'],
+      ['purchase-orders', 'Purchase Orders', 'New Purchase Order'], ['receipts', 'Goods Receipts', 'New Goods Receipt']]) {
+      await page(`document.querySelector('.due-popup')?.remove(); await t.go('dashboard', 'Overview'); await t.go('${route}', '${heading}'); await t.click('${button}');
+        const box = await t.wait(() => t.root().querySelector('[name="auto_no"]'), 'number box in ${route}');
+        await t.wait(() => box.value, 'next number in ${route}');
+        if (!box.disabled) throw new Error('number can be typed');
+        if (t.root().querySelector('[name="doc_no"]')) throw new Error('typed number box still there');`);
+    }
+    await shot('28-automatic-number');
+  });
+
+  await step('an attached file and a picture in settings can be replaced', async () => {
+    const api = main.getApi();
+    const part = api.call('masters.list', { kind: 'parts' })[0];
+    if (!api.call('attachments.list', { part_id: part.id }).length) {
+      api.call('attachments.add', { part_id: part.id, name: 'old.csv', data: Buffer.from('a,b').toString('base64') });
+    }
+    await page(`document.querySelector('.due-popup')?.remove(); await t.go('parts', 'Items');
+      [...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${part.part_no}')).click();
+      await t.wait(() => document.querySelector('dialog .attachments tbody tr'), 'attached file');
+      const input = document.querySelector('dialog .attachments input[aria-label^="Replace "]');
+      const data = new DataTransfer(); data.items.add(new File(['c,d'], 'newer.csv', { type: 'text/csv' }));
+      input.files = data.files; input.dispatchEvent(new Event('change'));
+      await t.wait(() => document.querySelector('dialog .attachments tbody').textContent.includes('newer.csv'), 'replaced file');
+      await t.click('Cancel');
+      await t.go('settings', 'Settings');
+      await t.wait(() => t.root().querySelector('input[aria-label="Replace Seal"]'), 'replace button for the seal');`);
+  });
+
+  await step('the data can be moved to a chosen folder, with its files', async () => {
+    const { dialog } = require('electron');
+    const real = dialog.showOpenDialog;
+    const folder = path.join(out, 'moved-data');
+    const before = main.getApi().call('masters.list', { kind: 'parts' }).length;
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+    try {
+      await page(`document.querySelector('.due-popup')?.remove(); await t.go('settings', 'Settings');
+        await t.click('Move data to another folder'); await t.click('Move there'); await t.toast('Data moved');
+        await t.heading('Settings');
+        await t.wait(() => t.root().textContent.includes('moved-data'), 'new path shown');`);
+    } finally {
+      dialog.showOpenDialog = real;
+    }
+    assert.ok(fs.existsSync(path.join(folder, 'billing.db')));
+    assert.equal(main.getApi().call('masters.list', { kind: 'parts' }).length, before);
+  });
+
+  await step('delete a record after confirming, and erase all data only when typed', async () => {
+    const api = main.getApi();
+    const enq = api.call('documents.save', { doc_type: 'ENQ', customer_id: api.call('masters.list', { kind: 'customers' })[0].id,
+      doc_date: api.call('documents.list', { type: 'QUOTE' })[0].doc_date, lines: [{ description: 'To be deleted', qty: 1 }] });
+    await page(`document.querySelector('.due-popup')?.remove(); await t.go('enquiries', 'Enquiries');
+      const row = [...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${enq.doc_no}'));
+      [...row.querySelectorAll('button')].find((b) => b.textContent === 'Delete').click();
+      await t.wait(() => document.querySelector('dialog[open]'), 'confirmation'); await t.click('Delete'); await t.toast('deleted');
+      await t.go('settings', 'Settings'); await t.click('Erase all data…'); await t.click('Erase all data'); await t.toast('Type ERASE');
+      await t.click('Cancel');`);
+    assert.ok(!api.call('documents.list', { type: 'ENQ' }).some((d) => d.id === enq.id));
+    assert.ok(api.call('masters.list', { kind: 'customers' }).length, 'nothing erased without the word');
   });
 
   await step('export a zip backup, change data, import it again', async () => {
@@ -457,9 +683,9 @@ async function run() {
     await page(`await t.go('settings', 'Settings'); await t.click('Export backup (.zip)'); await t.toast('Backup saved');`);
     assert.equal(fs.readFileSync(zipFile).subarray(0, 2).toString(), 'PK');
     main.getApi().call('masters.save', { kind: 'customers', data: { name: 'Added after backup' } });
-    await page(`await t.click('Import backup'); await t.click('Choose backup'); await t.toast('Backup imported'); await t.heading('Dashboard');`);
+    await page(`await t.click('Import backup'); await t.click('Choose backup'); await t.toast('Backup imported'); await t.heading('Overview');`);
     const api = main.getApi();
-    assert.equal(api.call('masters.list', { kind: 'customers' }).length, 1);
+    assert.equal(api.call('masters.list', { kind: 'customers' }).length, 2); // the typed buyer was saved on request
     assert.equal(api.call('stock.list')[0].on_hand, 21);
   });
 
@@ -498,7 +724,7 @@ async function run() {
       [...[...t.root().querySelectorAll('tbody tr')].find((r) => r.textContent.includes('${order.doc_no}')).querySelectorAll('button')]
         .find((b) => b.textContent === 'Invoice').click();
       await t.heading('New Invoice');`);
-    await page("location.hash = 'dashboard'; await t.heading('Dashboard');");
+    await page("location.hash = 'dashboard'; await t.heading('Overview');");
   });
 
   await step('update entry is last in the menu, and every theme can be chosen', async () => {
@@ -511,13 +737,13 @@ async function run() {
         const pick = await t.wait(() => document.querySelector('select[name="theme"]'), 'theme picker');
         pick.value = '${theme}'; pick.dispatchEvent(new Event('change'));
         if (document.documentElement.dataset.theme !== '${theme}' || localStorage.getItem('theme') !== '${theme}') throw new Error('theme not applied');
-        await t.go('dashboard', 'Dashboard');`);
+        await t.go('dashboard', 'Overview');`);
       await shot(`theme-${theme}-dashboard`);
       await page("await t.go('invoices', 'Invoices');");
       await shot(`theme-${theme}-list`);
       await page("await t.click('New Invoice'); await t.heading('New Invoice');");
       await shot(`theme-${theme}-form`);
-      await page("await t.go('dashboard', 'Dashboard');");
+      await page("await t.go('dashboard', 'Overview');");
     }
   });
 
@@ -556,7 +782,7 @@ async function run() {
 
   await step('data survives reopening the database', async () => {
     const { createApi } = require('../src/services/api');
-    const again = createApi(path.join(data, 'billing.db'));
+    const again = createApi(path.join(out, 'moved-data', 'billing.db')) // where it was moved to;
     assert.throws(() => again.call('stock.list'), /locked/);
     again.call('auth.login', { username: 'admin', password: 'newpass' });
     assert.equal(again.call('stock.list')[0].on_hand, 21);

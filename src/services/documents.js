@@ -2,7 +2,7 @@
 const { tx } = require('./db');
 const settings = require('./settings');
 const { onHand, addMove, avgCost } = require('./stock');
-const { postDocument, removeVoucher } = require('./ledger');
+const { postDocument, postPayment, removeVoucher } = require('./ledger');
 const { fail, money, qty, text, num, date } = require('./util');
 
 const TYPES = {
@@ -27,7 +27,7 @@ const TYPES = {
   SDN: { party: 'supplier', source: 'GR', needsSource: true, stock: -1, optionalStock: true },
 };
 
-const HEADER_TEXT = ['ref_no', 'ref_date', 'due_date', 'delivery_terms', 'dispatch_through', 'destination',
+const HEADER_TEXT = ['ref_no', 'ref_date', 'due_date', 'delivery_terms', 'payment_terms', 'dispatch_through', 'destination',
   'eway_bill_no', 'subject', 'terms', 'notes'];
 
 const getDoc = (db, id) => db.prepare('SELECT * FROM documents WHERE id=?').get(id) || fail('Document not found');
@@ -40,8 +40,12 @@ const activeChildren = (db, id) => db.prepare(`SELECT doc_type, doc_no FROM docu
 const sourceNumbers = (db, id) => db.prepare(`SELECT DISTINCT d.doc_no FROM doc_lines l JOIN doc_lines s ON s.id=l.source_line_id
   JOIN documents d ON d.id=s.doc_id WHERE l.doc_id=? ORDER BY d.doc_no`).all(id).map((r) => r.doc_no);
 
-const sourceLine = (db, lineId) => db.prepare(`SELECT s.*, d.doc_no, d.doc_type, d.doc_date, d.status, d.closed, d.supplier_id, d.customer_id, d.returnable
+const sourceLine = (db, lineId) => db.prepare(`SELECT s.*, d.doc_no, d.doc_type, d.doc_date, d.status, d.closed, d.supplier_id, d.customer_id, d.party_name, d.returnable
   FROM doc_lines s JOIN documents d ON d.id=s.doc_id WHERE s.id=?`).get(lineId);
+
+// The same customer or supplier: by its record, or by name where the earlier document had none.
+const sameParty = (earlier, header, key) => (earlier[key] ? earlier[key] === header[key]
+  : String(earlier.party_name).toLowerCase() === header.party_name.toLowerCase());
 
 function assertEditable(db, doc) {
   if (doc.status !== 'active') fail(`${doc.doc_no} is ${doc.status} and cannot be changed`);
@@ -55,6 +59,37 @@ function assertEditable(db, doc) {
   if (db.prepare("SELECT 1 FROM advance_uses WHERE doc_id=? AND status='active' LIMIT 1").get(doc.id)) {
     fail(`${doc.doc_no} has an advance adjusted against it. Undo the adjustment first.`);
   }
+}
+
+// What later records already count on, so that an edit cannot pull it away from under them.
+function dependants(db, doc) {
+  const dates = db.prepare(`SELECT doc_date AS d FROM documents WHERE status='active' AND doc_type<>'PI' AND (source_id=?
+      OR id IN (SELECT l.doc_id FROM doc_lines l JOIN doc_lines s ON s.id=l.source_line_id WHERE s.doc_id=?))
+    UNION ALL SELECT pay_date FROM payments WHERE doc_id=? AND status='active'
+    UNION ALL SELECT use_date FROM advance_uses WHERE doc_id=? AND status='active'
+    UNION ALL SELECT return_date FROM challan_returns WHERE doc_id=? AND status='active'`)
+    .all(doc.id, doc.id, doc.id, doc.id, doc.id).map((r) => r.d).sort();
+  const advance = db.prepare("SELECT 1 FROM advances WHERE ref_doc_id=? AND status='active' LIMIT 1").get(doc.id);
+  return { first: dates[0], any: !!(dates.length || advance) };
+}
+
+// Each line that others are built on must stay, keep its item and not drop below what was used.
+function assertLinesKept(db, doc, before, lines) {
+  const linked = db.prepare(`SELECT d.doc_no FROM doc_lines l JOIN documents d ON d.id=l.doc_id
+    WHERE l.source_line_id=? AND d.status='active' AND d.doc_type<>'PI' LIMIT 1`);
+  before.forEach((was) => {
+    const returned = returnedQty(db, was.id);
+    const by = linked.get(was.id)?.doc_no || (returned ? 'a goods return' : null);
+    if (!by) return;
+    const name = was.part_no || was.description;
+    const now = lines.find((l) => l.id === was.id) || fail(`${name} is used in ${by}, so it cannot be removed`);
+    if (now.part_id !== was.part_id) fail(`${name} is used in ${by}, so its item cannot be changed`);
+    const used = qty({
+      ORDER: () => fulfilled(db, was.id), DC: () => Math.max(usedQty(db, was.id, 'INVOICE'), returned),
+      INVOICE: () => usedQty(db, was.id, 'CN', true), GR: () => usedQty(db, was.id, 'SDN', true),
+    }[doc.doc_type]?.() || 0);
+    if (now.qty < used) fail(`${name}: ${used} is already used in ${by}, so the quantity cannot be less`);
+  });
 }
 
 // Quantity of a source line already taken up by later documents of one type.
@@ -132,28 +167,57 @@ function progress(db, doc) {
   return { CGR: 'Received', SDC: 'Delivered' }[doc.doc_type] || 'Posted';
 }
 
-function computeLines(db, input) {
-  const lines = (input || []).filter((l) => l.part_id || text(l.description));
+// preTax: percent added on the amount before GST and other taxes are worked out on it.
+// An offer (keepCodes) may name items that are not in the Items list; later documents keep those numbers.
+function computeLines(db, input, preTax = 0, keepCodes = false) {
+  const lines = (input || []).filter((l) => l.part_id || text(l.description) || (keepCodes && text(l.part_no)));
   if (!lines.length) fail('Add at least one item');
   return lines.map((l, i) => {
     const at = `Line ${i + 1}:`;
     let part = null;
-    if (l.part_id) part = db.prepare('SELECT * FROM parts WHERE id=?').get(l.part_id) || fail(`${at} part not found`);
+    if (l.part_id) part = db.prepare('SELECT * FROM parts WHERE id=?').get(l.part_id) || fail(`${at} item not found`);
     const q = qty(num(l.qty, `${at} quantity`));
     if (q <= 0) fail(`${at} quantity must be more than zero`);
     const rate = num(l.rate, `${at} rate`);
     const discount = num(l.discount_pct, `${at} discount`, { max: 100 });
     const taxPct = num(l.tax_percent, `${at} tax %`, { max: 100 });
     const taxable = money(q * rate * (1 - discount / 100));
-    const tax = money((taxable * taxPct) / 100);
+    const base = taxable * (1 + preTax / 100);
+    const tax = money((base * taxPct) / 100);
+    // A second, separate tax (cess and the like) on the same line.
+    const tax2Name = text(l.tax2_name);
+    const tax2Pct = tax2Name ? num(l.tax2_percent, `${at} ${tax2Name} %`, { max: 100 }) : 0;
+    const tax2 = money((base * tax2Pct) / 100);
+    const typed = !part && (keepCodes || l.source_line_id) ? text(l.part_no) : null;
     return {
-      line_no: i + 1, part_id: part ? part.id : null, part_no: part ? part.part_no : null,
-      description: text(l.description) || part.name, hsn: text(l.hsn), uom: text(l.uom) || (part && part.uom),
+      id: Number(l.id) || null, line_no: i + 1, part_id: part ? part.id : null, part_no: part ? part.part_no : typed,
+      description: text(l.description) || (part ? part.name : typed), hsn: text(l.hsn), uom: text(l.uom) || (part && part.uom),
       qty: q, rate, discount_pct: discount, tax_percent: taxPct, taxable, tax_amount: tax,
-      amount: money(taxable + tax), source_line_id: l.source_line_id || null, remarks: text(l.remarks),
+      tax2_name: tax2Pct ? tax2Name : null, tax2_percent: tax2Pct, tax2_amount: tax2, same_item: l.same_item ? 1 : 0,
+      amount: money(taxable + tax + tax2), source_line_id: l.source_line_id || null, remarks: text(l.remarks),
       track_stock: part ? part.track_stock : 0,
     };
   });
+}
+
+// Freight, packing and the like: added to the bill, with or without GST.
+function computeCharges(input, preTax = 0) {
+  return (input || []).filter((c) => text(c.description) || Number(c.amount)).map((c) => {
+    const description = text(c.description) || fail('Describe each extra charge');
+    const amount = money(num(c.amount, `${description} amount`));
+    if (amount <= 0) fail(`${description}: enter the amount`);
+    const pct = num(c.tax_percent, `${description} tax %`, { max: 100 });
+    return { description, amount, tax_percent: pct, tax_amount: money((amount * (1 + preTax / 100) * pct) / 100) };
+  });
+}
+
+// Free tables typed into a quotation: at most 10 rows of 5 columns each.
+function cleanTables(input) {
+  return (input || []).map((t) => {
+    const rows = (t.rows || []).map((r) => r.map((c) => text(c) || ''));
+    if (rows.length > 10 || rows.some((r) => r.length > 5)) fail('A table can have at most 10 rows and 5 columns');
+    return { title: text(t.title) || '', rows };
+  }).filter((t) => t.title || t.rows.some((r) => r.some(Boolean)));
 }
 
 function partyFields(db, type, data, company) {
@@ -162,8 +226,18 @@ function partyFields(db, type, data, company) {
   const id = data[`${spec.party}_id`];
   let master = null;
   if (id) master = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id) || fail('Party not found');
-  if (!master && !['QUOTE', 'ENQ'].includes(type)) fail(`Choose a ${spec.party}`);
-  const name = master ? master.name : text(data.party_name) || fail('Choose a customer or type a name');
+  // A name may simply be typed. A name already in the list is that record; a new one is added
+  // to the list only when asked for.
+  const typed = !master ? text(data.party_name) : null;
+  if (typed) master = db.prepare(`SELECT * FROM ${table} WHERE name=?`).get(typed) || null;
+  if (typed && !master && data.save_party) {
+    const own = spec.party === 'customer' ? { shipping_address: 'ship_address', person_incharge: 'party_contact' } : { contact_person: 'party_contact' };
+    const columns = { address: 'party_address', gstin: 'party_gstin', state: 'party_state', state_code: 'party_state_code', ...own };
+    const added = db.prepare(`INSERT INTO ${table} (name,${Object.keys(columns).join(',')}) VALUES (?${',?'.repeat(Object.keys(columns).length)})`)
+      .run(typed, ...Object.values(columns).map((k) => text(data[k])));
+    master = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(added.lastInsertRowid);
+  }
+  const name = master ? master.name : typed || fail(`Choose a ${spec.party} or type a name`);
   const pick = (key, masterKey) => (data[key] !== undefined ? text(data[key]) : text(master && master[masterKey]));
   const stateCode = pick('party_state_code', 'state_code');
   const ownCode = text(company.state_code);
@@ -184,7 +258,7 @@ function partyFields(db, type, data, company) {
 // Cancel a document's stock effect by adding opposite movements.
 function reverseStock(db, doc, moveDate) {
   const rows = db.prepare(`SELECT part_id, SUM(qty) AS q, SUM(qty*unit_cost)/NULLIF(SUM(qty),0) AS cost
-    FROM stock_moves WHERE doc_id=? GROUP BY part_id`).all(doc.id);
+    FROM stock_moves WHERE doc_id=? AND reason NOT LIKE '%JOBRETURN' GROUP BY part_id`).all(doc.id);
   rows.filter((r) => qty(r.q) !== 0).forEach((r) => addMove(db, {
     part_id: r.part_id, move_date: moveDate, qty: -r.q, unit_cost: r.cost || 0,
     reason: `REVERSE ${{ CGR: 'CUSTGR', SDC: 'DC' }[doc.doc_type] || doc.doc_type}`, doc_id: doc.id,
@@ -216,9 +290,10 @@ function save(db, data) {
     const docDate = date(data.doc_date, 'Date');
     const old = data.id ? getDoc(db, data.id) : null;
     if (old && old.doc_type !== type) fail('Document type cannot change');
-    if (old) assertEditable(db, old);
-    if (old && old.closed) fail(`${old.doc_no} is marked completed. Reopen it first.`);
+    if (old && old.status !== 'active') fail(`${old.doc_no} is ${old.status} and cannot be changed`);
     const revising = !!(old && data.revise && type === 'QUOTE');
+    // A revision replaces the quotation, so it is only possible while nothing is built on it.
+    if (revising) assertEditable(db, old);
     // Receipts and invoices take their sources from the lines instead of one header source.
     const sourceId = spec.manySources ? null : old ? old.source_id : data.source_id || null;
 
@@ -234,11 +309,13 @@ function save(db, data) {
     }
 
     const header = partyFields(db, type, data, company);
-    if (source && (source.customer_id !== header.customer_id || source.supplier_id !== header.supplier_id)) {
+    if (source && !sameParty(source, header, `${spec.party}_id`)) {
       if (!(['QUOTE', 'ENQ'].includes(source.doc_type) && source.customer_id === null)) fail(`Party must match ${source.doc_no}`);
     }
     if (source && spec.needsSource) header.inter_state = source.inter_state; // tax split follows the original
     HEADER_TEXT.forEach((f) => { header[f] = text(data[f]); });
+    // Who referred the business follows it along, even onto documents that do not show it.
+    header.referred_by = data.referred_by !== undefined ? text(data.referred_by) : (old || source)?.referred_by ?? null;
     header.payment_terms_days = data.payment_terms_days === '' || data.payment_terms_days === undefined
       || data.payment_terms_days === null ? null : num(data.payment_terms_days, 'Payment terms');
     if (!header.due_date && header.payment_terms_days !== null && ['INVOICE', 'GR', 'PO'].includes(type) /* documents with something to pay or deliver */) {
@@ -250,10 +327,33 @@ function save(db, data) {
     if (header.returnable && sourceId) fail('A returnable challan cannot be made from an order');
     header.doc_date = docDate;
 
-    const lines = computeLines(db, data.lines);
+    const held = old && !revising ? dependants(db, old) : { any: false };
+    const partyKey = `${spec.party}_id`;
+    if (held.any && !sameParty(old, header, partyKey)) {
+      fail(`${old.doc_no} already has entries against it, so the ${spec.party} cannot be changed`);
+    }
+    if (held.first && docDate > held.first) fail(`Date cannot be after ${held.first}, when this was first used`);
+    if (held.any && header.returnable !== old.returnable) fail(`${old.doc_no} already has entries against it, so returnable cannot be changed`);
+
+    header.pre_tax_name = text(data.pre_tax_name);
+    header.pre_tax_percent = header.pre_tax_name ? num(data.pre_tax_percent, `${header.pre_tax_name} %`, { max: 100 }) : 0;
+    if (!header.pre_tax_percent) header.pre_tax_name = null;
+    // A service order has no items, so nothing on it or on its bill can reach stock.
+    header.service = ['PO', 'GR', 'SDN'].includes(type) && data.service ? 1 : 0;
+    const series = type === 'PO' && header.service ? 'SPO' : spec.series || type;
+    const lines = computeLines(db, header.service && type === 'PO' ? (data.lines || []).map((l) => ({ ...l, part_id: null })) : data.lines, header.pre_tax_percent,
+      ['ENQ', 'QUOTE', 'PI'].includes(type));
     header.subtotal = money(lines.reduce((s, l) => s + l.taxable, 0));
-    header.tax_total = money(lines.reduce((s, l) => s + l.tax_amount, 0));
-    const exact = money(header.subtotal + header.tax_total);
+    const charges = computeCharges(data.charges, header.pre_tax_percent);
+    const tables = type === 'QUOTE' ? cleanTables(data.extra_tables) : [];
+    header.charges = charges.length ? JSON.stringify(charges) : null;
+    header.charges_total = money(charges.reduce((s, c) => s + c.amount, 0));
+    header.tax_total = money(lines.reduce((s, l) => s + l.tax_amount, 0) + charges.reduce((s, c) => s + c.tax_amount, 0));
+    header.other_tax_total = money(lines.reduce((s, l) => s + l.tax2_amount, 0));
+    header.pre_tax_total = money(((header.subtotal + header.charges_total) * header.pre_tax_percent) / 100);
+    header.extra_tables = tables.length ? JSON.stringify(tables) : null;
+    header.price_options = type === 'QUOTE' && data.price_options ? 1 : 0;
+    const exact = money(header.subtotal + header.charges_total + header.pre_tax_total + header.tax_total + header.other_tax_total);
     header.total = options.round_off ? Math.round(exact) : exact;
     header.round_off = money(header.total - exact);
 
@@ -265,22 +365,29 @@ function save(db, data) {
       id = old.id;
       snapshot(db, db.prepare('SELECT DISTINCT part_id FROM stock_moves WHERE doc_id=?').all(id).map((r) => r.part_id), affected);
       reverseStock(db, old, docDate);
-      // Only cancelled documents can still point at these lines.
-      db.prepare('UPDATE doc_lines SET source_line_id=NULL WHERE source_line_id IN (SELECT id FROM doc_lines WHERE doc_id=?)').run(id);
-      db.prepare('DELETE FROM challan_returns WHERE doc_id=?').run(id); // only undone ones are left
+      // Lines keep their ids, so whatever was made from this document stays linked to it.
+      const before = db.prepare('SELECT * FROM doc_lines WHERE doc_id=?').all(id);
+      const spare = new Set(before.map((l) => l.id));
+      lines.forEach((l) => { if (!spare.delete(l.id)) l.id = null; });
+      assertLinesKept(db, old, before, lines);
+      db.exec('PRAGMA defer_foreign_keys = ON'); // the kept lines are written back before the commit
+      const unlink = db.prepare('UPDATE doc_lines SET source_line_id=NULL WHERE source_line_id=?');
+      spare.forEach((lineId) => unlink.run(lineId));
+      db.prepare("DELETE FROM challan_returns WHERE doc_id=? AND status<>'active'").run(id);
       db.prepare('DELETE FROM doc_lines WHERE doc_id=?').run(id);
       const cols = Object.keys(header);
       db.prepare(`UPDATE documents SET ${cols.map((c) => `${c}=?`).join(',')} WHERE id=?`).run(...cols.map((c) => header[c]), id);
     } else {
+      lines.forEach((l) => { l.id = null; });
       if (revising) {
         db.prepare("UPDATE documents SET status='revised' WHERE id=?").run(old.id);
         Object.assign(header, { doc_no: old.doc_no, revision: old.revision + 1 });
       } else {
         const typed = text(data.doc_no);
-        header.doc_no = typed || settings.nextNumber(db, spec.series || type, docDate);
+        header.doc_no = typed || settings.nextNumber(db, series, docDate);
         // A typed number may already have taken the next one in the series.
         const exists = db.prepare('SELECT 1 FROM documents WHERE doc_type=? AND doc_no=?');
-        while (!typed && exists.get(type, header.doc_no)) header.doc_no = settings.nextNumber(db, spec.series || type, docDate);
+        while (!typed && exists.get(type, header.doc_no)) header.doc_no = settings.nextNumber(db, series, docDate);
         if (exists.get(type, header.doc_no)) fail(`Number ${header.doc_no} is already used`);
       }
       header.doc_type = type;
@@ -289,8 +396,8 @@ function save(db, data) {
         .run(...cols.map((c) => header[c])).lastInsertRowid);
     }
 
-    const cols = ['line_no', 'part_id', 'part_no', 'description', 'hsn', 'uom', 'qty', 'rate', 'discount_pct',
-      'tax_percent', 'taxable', 'tax_amount', 'amount', 'source_line_id', 'remarks'];
+    const cols = ['id', 'line_no', 'part_id', 'part_no', 'description', 'hsn', 'uom', 'qty', 'rate', 'discount_pct',
+      'tax_percent', 'taxable', 'tax_amount', 'amount', 'source_line_id', 'remarks', 'tax2_name', 'tax2_percent', 'tax2_amount', 'same_item'];
     const insert = db.prepare(`INSERT INTO doc_lines (doc_id,${cols.join(',')}) VALUES (?,${cols.map(() => '?').join(',')})`);
     snapshot(db, lines.map((l) => l.part_id), affected);
     // Items already sent out on the challans being billed must come in through the challan's own lines.
@@ -300,7 +407,8 @@ function save(db, data) {
       if (linked?.doc_type !== 'DC') return;
       db.prepare('SELECT part_id FROM doc_lines WHERE doc_id=?').all(linked.doc_id).forEach((x) => onChallan.set(x.part_id, linked.doc_no));
     });
-    lines.forEach((l) => {
+    // Lines that keep their id go in first, so a new line cannot be given one of those ids.
+    [...lines].sort((a, b) => !a.id - !b.id).forEach((l) => {
       let from = null;
       if (l.source_line_id && spec.manySources) {
         const party = `${spec.party}_id`;
@@ -309,8 +417,8 @@ function save(db, data) {
         if (from.status !== 'active') fail(`${from.doc_no} is ${from.status}`);
         if (from.returnable) fail(`${from.doc_no} is returnable. Its goods come back and are not billed.`);
         if (from.closed && !alreadyLinked.has(from.doc_no)) fail(`${from.doc_no} is marked completed. Reopen it first.`);
-        if (from[party] !== header[party]) fail(`${from.doc_no} belongs to another ${spec.party}`);
-        if (from.part_id !== l.part_id) fail(`Line ${l.line_no}: part differs from ${from.doc_no}`);
+        if (!sameParty(from, header, party)) fail(`${from.doc_no} belongs to another ${spec.party}`);
+        if (from.part_id !== l.part_id) fail(`Line ${l.line_no}: item differs from ${from.doc_no}`);
         if (docDate < from.doc_date) fail(`Date cannot be before ${from.doc_no} (${from.doc_date})`);
         if (!header.source_id) {
           header.source_id = from.doc_id;
@@ -319,7 +427,7 @@ function save(db, data) {
       } else if (l.source_line_id) {
         from = db.prepare('SELECT * FROM doc_lines WHERE id=? AND doc_id=?').get(l.source_line_id, sourceId)
           || fail(`Line ${l.line_no}: does not belong to the source document`);
-        if (from.part_id !== l.part_id) fail(`Line ${l.line_no}: part differs from ${source.doc_no}`);
+        if (from.part_id !== l.part_id) fail(`Line ${l.line_no}: item differs from ${source.doc_no}`);
       } else if (spec.needsSource && header.affects_stock) {
         fail(`Line ${l.line_no}: only items on ${source.doc_no} can be returned`);
       }
@@ -354,8 +462,14 @@ function save(db, data) {
       const b = balanceOf(db, source);
       if (b.credit > money(source.total + b.debit)) fail(`Notes cannot exceed the value of ${source.doc_no}`);
     }
+    if (old && (type === 'INVOICE' || type === 'GR')) {
+      const b = balanceOf(db, doc);
+      if (b.credit > money(doc.total + b.debit)) fail(`The notes against ${doc.doc_no} are more than this new total`);
+    }
     if (revising) removeVoucher(db, 'DOC', old.id);
     postDocument(db, doc);
+    // Payments follow the bill to whichever account it now stands in.
+    if (old) db.prepare('SELECT * FROM payments WHERE doc_id=?').all(id).forEach((p) => postPayment(db, p, doc));
     const excess = [];
     if (type === 'GR') {
       lines.filter((l) => l.source_line_id).forEach((l) => {
@@ -376,7 +490,8 @@ function services(db) {
       WHERE doc_type IN (${types.map(() => '?').join(',')}) AND status='active' AND returnable=0 ${partyId ? `AND ${partyKey}=?` : ''}
       ORDER BY doc_date, id`).all(...types, ...(partyId ? [partyId] : []))
     .map((d) => ({
-      id: d.id, doc_no: d.doc_no, doc_date: d.doc_date, party_id: d[partyKey], party_name: d.party_name, ref_no: d.ref_no, closed: d.closed,
+      id: d.id, doc_no: d.doc_no, doc_date: d.doc_date, party_id: d[partyKey], party_name: d.party_name, ref_no: d.ref_no, closed: d.closed, referred_by: d.referred_by,
+      pre_tax_name: d.pre_tax_name, pre_tax_percent: d.pre_tax_percent,
       lines: db.prepare('SELECT * FROM doc_lines WHERE doc_id=? ORDER BY line_no').all(d.id).map((l) => {
         const pending = pendingOf(l, d.doc_type);
         const { id, doc_id: unused, ...rest } = l;
@@ -390,6 +505,8 @@ function services(db) {
     const doc = getDoc(db, id);
     doc.lines = db.prepare('SELECT * FROM doc_lines WHERE doc_id=? ORDER BY line_no').all(id);
     doc.progress = progress(db, doc);
+    doc.charges = JSON.parse(doc.charges || '[]');
+    doc.extra_tables = JSON.parse(doc.extra_tables || '[]');
     if (doc.source_id) {
       const source = getDoc(db, doc.source_id);
       Object.assign(doc, { source_no: source.doc_no, source_type: source.doc_type });
@@ -467,8 +584,10 @@ function services(db) {
       }
       const draft = { doc_type: type, source_id: source.id, source_no: source.doc_no, source_type: source.doc_type, lines };
       ['customer_id', 'supplier_id', 'party_name', 'party_address', 'ship_address', 'party_gstin', 'party_state',
-        'party_state_code', 'party_contact', 'payment_terms_days', 'delivery_terms', 'subject']
+        'party_state_code', 'party_contact', 'payment_terms_days', 'payment_terms', 'delivery_terms', 'subject', 'referred_by', 'service', 'pre_tax_name', 'pre_tax_percent']
         .forEach((f) => { draft[f] = source[f]; });
+      // Extra charges go with the first document made from the source, so they are not billed twice.
+      draft.charges = !spec.needsSource && !activeChildren(db, source.id).length ? JSON.parse(source.charges || '[]') : [];
       if (type === 'ORDER') Object.assign(draft, { ref_no: '', ref_date: '' });
       if (type === 'INVOICE') Object.assign(draft, { ref_no: source.ref_no, ref_date: source.ref_date });
       if (type === 'QUOTE') {
@@ -558,4 +677,4 @@ function services(db) {
 }
 
 module.exports = services;
-Object.assign(module.exports, { balanceOf, getDoc, progress, usedQty, invoiced, returnedQty, orderAdvances });
+Object.assign(module.exports, { assertEditable, snapshot, assertStock, balanceOf, getDoc, progress, usedQty, invoiced, returnedQty, orderAdvances });

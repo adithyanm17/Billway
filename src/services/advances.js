@@ -45,7 +45,8 @@ module.exports = (db) => {
     },
 
     'advances.save': (data) => tx(db, () => {
-      const direction = data.direction === 'OUT' ? 'OUT' : 'IN';
+      const old = data.id ? open(row(data.id)) : null;
+      const direction = old ? old.direction : data.direction === 'OUT' ? 'OUT' : 'IN';
       const table = direction === 'IN' ? 'customers' : 'suppliers';
       const party = db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(data.party_id || 0)
         || fail(`Choose a ${direction === 'IN' ? 'customer' : 'supplier'}`);
@@ -60,12 +61,25 @@ module.exports = (db) => {
         if (order.doc_type !== (direction === 'IN' ? 'ORDER' : 'PO') || order.status !== 'active') fail('Choose an active order');
         if (order[partyColumn(direction)] !== party.id) fail(`${order.doc_no} belongs to another party`);
       }
-      const advNo = nextNumber(db, `ADV_${direction}`, advDate);
-      const id = Number(db.prepare(`INSERT INTO advances
-        (adv_no,direction,customer_id,supplier_id,party_name,ref_doc_id,adv_date,amount,tds,mode,txn_ref,remarks)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(advNo, direction, direction === 'IN' ? party.id : null,
-        direction === 'OUT' ? party.id : null, party.name, order ? order.id : null, advDate, amount, tds, mode,
-        text(data.txn_ref), text(data.remarks)).lastInsertRowid);
+      if (old) {
+        const used = uses(old.id);
+        const taken = money(used.reduce((s, u) => s + u.amount, 0));
+        if (used.length && old[partyColumn(direction)] !== party.id) fail(`${old.adv_no} is already adjusted or refunded, so the party cannot be changed`);
+        if (money(amount + tds) < taken) fail(`${taken.toFixed(2)} of ${old.adv_no} is already adjusted or refunded`);
+        if (used.some((u) => u.use_date < advDate)) fail(`Date cannot be after ${used[0].use_date}, when it was first used`);
+      }
+      const advNo = old ? old.adv_no : nextNumber(db, `ADV_${direction}`, advDate);
+      const fields = [direction === 'IN' ? party.id : null, direction === 'OUT' ? party.id : null, party.name, order ? order.id : null,
+        advDate, amount, tds, mode, text(data.txn_ref), text(data.remarks)];
+      let id = old?.id;
+      if (old) {
+        db.prepare('UPDATE advances SET customer_id=?, supplier_id=?, party_name=?, ref_doc_id=?, adv_date=?, amount=?, tds=?, mode=?, txn_ref=?, remarks=? WHERE id=?')
+          .run(...fields, id);
+      } else {
+        id = Number(db.prepare(`INSERT INTO advances
+          (customer_id,supplier_id,party_name,ref_doc_id,adv_date,amount,tds,mode,txn_ref,remarks,adv_no,direction)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(...fields, advNo, direction).lastInsertRowid);
+      }
       postAdvance(db, row(id));
       return { id, adv_no: advNo };
     }),

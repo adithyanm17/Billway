@@ -5,21 +5,27 @@ const financialYearStart = () => {
   const year = Number(now.slice(0, 4)) - (Number(now.slice(5, 7)) < 4 ? 1 : 0);
   return `${year}-04-01`;
 };
-const reportState = { key: 'profit-loss', from: null, to: null, status: 'Pending' };
+const reportState = { key: 'profit-loss', from: null, to: null, status: 'Pending', party: { customer: '', supplier: '' } };
 
 VIEWS.reports = async () => {
   const list = await api('reports.list');
   reportState.from ||= financialYearStart();
   reportState.to ||= today();
   const chosen = list.find((r) => r.key === reportState.key);
-  const args = { key: chosen.key, from: reportState.from, to: reportState.to, status: reportState.status };
+  const parties = chosen.party ? await api('masters.list', { kind: `${chosen.party}s` }) : [];
+  const args = { key: chosen.key, from: reportState.from, to: reportState.to, status: reportState.status,
+    party_id: reportState.party[chosen.party] || null };
+  const partyFilter = chosen.party ? h('select', { 'aria-label': 'Report party', style: 'width:auto',
+    onchange: (e) => { reportState.party[chosen.party] = e.target.value; VIEWS.reports(); } },
+  h('option', { value: '' }, `All ${chosen.party}s`), parties.map((p) => h('option', { value: p.id }, p.name))) : null;
+  if (partyFilter) partyFilter.value = reportState.party[chosen.party];
   const report = await api('reports.run', args);
 
   const ranged = chosen.dates === 'range' || chosen.dates === 'asOn';
   const statusFilter = h('select', { 'aria-label': 'Report status', style: 'width:auto', onchange: (e) => { reportState.status = e.target.value; VIEWS.reports(); } },
     [['', 'All'], ['Pending', 'Pending'], ['Completed', 'Completed'], ['Cancelled', 'Cancelled']].map(([v, t]) => h('option', { value: v }, t)));
   statusFilter.value = reportState.status;
-  const dates = h('div', { class: 'bar' },
+  const dates = h('div', { class: 'bar' }, partyFilter,
     chosen.dates === 'status' ? ['Status', statusFilter] : null,
     chosen.dates === 'range' ? ['From', h('input', { type: 'date', name: 'from', value: reportState.from, style: 'width:auto', 'aria-label': 'From' })] : null,
     ranged ? [chosen.dates === 'asOn' ? 'As on' : 'To', h('input', { type: 'date', name: 'to', value: reportState.to, style: 'width:auto', 'aria-label': 'To' })] : null,

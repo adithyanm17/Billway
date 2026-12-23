@@ -8,7 +8,7 @@ Double-click `Start BillWay.bat`, or run `npm start`.
 
 ## Installer
 
-`dist\BillWay-Setup-1.13.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
+`dist\BillWay-Setup-1.15.0.exe` installs the app with desktop and Start menu shortcuts. It is not code-signed,
 so Windows may show a warning: choose **More info → Run anyway**. Installing a newer version or uninstalling keeps your data.
 Rebuild after code changes with `npm run dist` (raise `version` in `package.json` first).
 
@@ -97,6 +97,38 @@ GitHub Actions tests, builds and creates a **draft** release. Open it under Rele
 
 **To receive from customers** and **To pay suppliers** list only bills with a balance, showing debit and credit notes,
 money already received or paid, and advances adjusted. A settled bill leaves the list and stays under **Payment history**.
+
+## Taxes, extra charges, quotation layout and notifications
+
+- **Settings > Taxes**: the taxes offered on documents. A GST tax splits into CGST/SGST or IGST; a separate tax is
+  added on a line beside GST. A tax **on total, before GST** is added to the
+  whole amount first and GST is charged on the new amount (9,000 + 10% = 9,900, then 10% GST = 10,890). **Tax for all items** sets every line at once.
+- **Extra charges** on any priced document, with or without GST.
+- Quotations: item photos under the description (size in mm, or off, in Settings), **+ Qty** for further quantities and prices of
+  one item, and free tables up to 10 rows by 5 columns.
+- **Settings > Extra logos on printouts**: more logos at the top left or right.
+- **Notifications** (bell in the menu): orders, purchase orders and payments due or late.
+- Closing the window asks for confirmation.
+
+## Deleting and formatting
+
+- **Delete** on any list or document removes it for good, with its stock and account entries. A document with a later
+  document, payment or adjustment on it must have that removed first. Numbers are not reused.
+- **Settings > Format data** erases all records after you type ERASE, keeping a copy as `billing-before-erase.db`.
+
+## Service purchase orders, printing layout and reports
+
+- **Purchase Orders > New Service PO**: no item numbers; numbered SPO. Its bill in Goods Receipts moves no stock.
+- **Print preview**: choose Portrait or Landscape; remembered for each kind of document.
+- **Reports**: Tax Report, Tax Details by Document, TDS Report, Received from Customers, Paid to Suppliers.
+- The company logo replaces the BillWay logo on the menu, start screen, login screen and taskbar.
+
+## Typing customers and items
+
+- Customer box: pick a saved customer or type a new name. Quotations keep the name only; an order, invoice or challan also saves it to Customers.
+- Quotations, enquiries and proformas accept item numbers that are not in the Items list (no stock is moved for them).
+- Quotation, sales order, invoice, PO and goods receipt numbers are given automatically. To change where a series starts, use Settings.
+- Number boxes take digits and a decimal point only.
 
 ## Password
 

@@ -7,7 +7,12 @@ function createApi(file) {
   const methods = {};
   const auth = require('./auth')(db);
   Object.assign(methods, auth.methods);
-  ['settings', 'masters', 'documents', 'stock', 'payments', 'advances', 'ledger', 'reports', 'print', 'dashboard', 'attachments', 'history']
+  // The company logo and name, also for the start and login screens (answered while locked).
+  methods['auth.brand'] = () => {
+    const settings = require('./settings')(db)['settings.get']();
+    return { logo: settings.images.logo, name: settings.company.name || '', theme: settings.theme };
+  };
+  ['settings', 'masters', 'documents', 'stock', 'payments', 'advances', 'ledger', 'reports', 'print', 'dashboard', 'attachments', 'history', 'notify', 'remove']
     .forEach((name) => Object.assign(methods, require(`./${name}`)(db)));
 
   // The first-run steps are offered only for a database with no records yet.

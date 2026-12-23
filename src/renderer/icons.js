@@ -15,6 +15,7 @@ const ICON_PATHS = {
   advances: 'M12 3v12M8 11l4 4 4-4M4 17v3h16v-3',
   'purchase-history': 'M12 7v5l3 2M4 12a8 8 0 1 0 2.3-5.700M4 4v4h4',
   movements: 'M7 4v13M3 8l4-4 4 4M17 20V7M13 16l4 4 4-4',
+  bell: 'M6 9a6 6 0 0 1 12 0c0 6 2 7 2 8H4c0-1 2-2 2-8M10 20a2 2 0 0 0 4 0',
   payments: 'M3 6h18v12H3zM3 10h18M6 15h5',
   'credit-notes': 'M6 3h9l4 4v14H6zM9 13h7',
   'debit-notes': 'M6 3h9l4 4v14H6zM9 13h7M12.5 9.500v7',

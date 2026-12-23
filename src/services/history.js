@@ -83,7 +83,7 @@ module.exports = (db) => ({
   // What was bought of one part: each receipt line, with totals by month and by supplier. Values are before GST.
   'purchases.history': ({ part_id, from, to }) => {
     range(from, to);
-    const part = db.prepare('SELECT * FROM parts WHERE id=?').get(part_id || 0) || fail('Choose a part');
+    const part = db.prepare('SELECT * FROM parts WHERE id=?').get(part_id || 0) || fail('Choose an item');
     const rows = db.prepare(`SELECT d.id AS doc_id, d.doc_no, d.doc_date, d.party_name AS supplier, l.qty, l.uom, l.rate, l.discount_pct,
         l.taxable AS value, po.doc_no AS po_no
       FROM doc_lines l JOIN documents d ON d.id=l.doc_id LEFT JOIN doc_lines s ON s.id=l.source_line_id
